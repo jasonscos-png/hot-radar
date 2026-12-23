@@ -1,0 +1,68 @@
+name: Publish Live Hot Radar (GitHub Pages)
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+  schedule:
+    # 北京时间工作日 08:45 盘前更新（UTC 00:45）
+    - cron: "45 0 * * 1-5"
+    # 北京时间交易时段 09:30–15:30 每半小时刷新 + 16:20 收盘全量复盘（UTC 01:30–08:30）
+    - cron: "0,30 1-8 * * 1-5"
+    # 北京时间晚间 20:00 海外财经同步（UTC 12:00）
+    - cron: "0 12 * * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-hot-radar"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore cached history & K-line snapshot
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: hot-radar-data-${{ github.run_id }}
+          restore-keys: |
+            hot-radar-data-
+
+      - name: Fetch market data & build docs/ PWA site
+        run: python build_public_site.py --out docs
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "docs"
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,23 @@
+{
+  "name": "热点轮动雷达 · A股题材热度与轮动量化终端",
+  "short_name": "热点雷达",
+  "description": "A股题材热度、20日轮动追踪、连板梯队、异动监控、题材热榜与因子透视（仅量化信息汇总，不构成投资建议）",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F2F5FA",
+  "theme_color": "#FFFFFF",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
