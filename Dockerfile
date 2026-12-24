@@ -18,5 +18,5 @@ RUN mkdir -p /app/data /app/docs /app/logs && chmod -R 777 /app/data /app/docs /
 
 EXPOSE 7860
 
-# 默认每 300 秒（5 分钟）自动刷新；如需私密访问，在平台 Secrets 配置 LIVE_ACCESS_TOKEN
-CMD ["sh", "-c", "python live_server.py --host 0.0.0.0 --port ${PORT:-7860} --interval ${REFRESH_INTERVAL:-300} --refresh-now"]
+# 默认每 180 秒（3 分钟）自动刷新；如需私密访问，在平台 Secrets 配置 LIVE_ACCESS_TOKEN
+CMD ["sh", "-c", "python live_server.py --host 0.0.0.0 --port ${PORT:-7860} --interval ${REFRESH_INTERVAL:-180} --refresh-now"]

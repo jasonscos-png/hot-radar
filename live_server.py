@@ -36,9 +36,9 @@ from quant_engine import build_radar_payload
 
 
 class LiveRadarEngine:
-    """线程安全的实时轮动雷达引擎。"""
+    """线程安全的实时轮动雷达引擎（默认每 180 秒 / 3 分钟自动全量同步）。"""
 
-    def __init__(self, interval: int = 300) -> None:
+    def __init__(self, interval: int = 180) -> None:
         self.interval = max(60, int(interval))
         self._lock = threading.RLock()
         self._refresh_lock = threading.Lock()
@@ -46,14 +46,19 @@ class LiveRadarEngine:
         self.payload: dict[str, Any] = {}
         self.refreshing: bool = False
         self.last_duration: str = "—"
+        self.last_refresh_ts: float = 0.0
+        self.next_refresh_ts: float = time.time() + self.interval
+        self.refresh_count: int = 0
         self._load_disk()
 
     def _load_disk(self) -> None:
         p = DATA_DIR / "radar_latest.json"
         if p.exists():
             try:
+                data = json.loads(p.read_text(encoding="utf-8"))
                 with self._lock:
-                    self.payload = json.loads(p.read_text(encoding="utf-8"))
+                    self.payload = data
+                    self.last_refresh_ts = float((data.get("meta") or {}).get("generated_ts") or p.stat().st_mtime)
                 return
             except Exception:
                 pass
@@ -62,7 +67,15 @@ class LiveRadarEngine:
 
     def get_payload(self) -> dict[str, Any]:
         with self._lock:
-            return self.payload
+            data = dict(self.payload)
+            meta = dict(data.get("meta") or {})
+            meta["refresh_interval_sec"] = self.interval
+            meta["next_refresh_ts"] = int(self.next_refresh_ts)
+            meta["refreshing"] = self.refreshing
+            meta["last_duration"] = self.last_duration
+            meta["refresh_count"] = self.refresh_count
+            data["meta"] = meta
+            return data
 
     def refresh(self) -> dict[str, Any]:
         if not self._refresh_lock.acquire(blocking=False):
@@ -71,31 +84,48 @@ class LiveRadarEngine:
         t0 = time.time()
         try:
             data = build_radar_payload()
+            now_ts = time.time()
             with self._lock:
                 self.payload = data
-            self.last_duration = f"{time.time() - t0:.1f}s"
-            return data
+                self.last_duration = f"{now_ts - t0:.1f}s"
+                self.last_refresh_ts = now_ts
+                self.next_refresh_ts = now_ts + self.interval
+                self.refresh_count += 1
+            return self.get_payload()
         finally:
             self.refreshing = False
             self._refresh_lock.release()
 
     def start_background(self) -> None:
         def _loop() -> None:
-            # 启动时若无数据立即抓一次
-            if (self.get_payload().get("meta") or {}).get("empty"):
-                try:
-                    self.refresh()
-                except Exception as exc:
-                    print(f"[live_server] 首次刷新失败: {exc}", flush=True)
-            while not self._stop.wait(self.interval):
+            # 启动时若无数据或缓存已超过 1 个刷新周期（180s），立即拉取最新数据
+            stale = (time.time() - self.last_refresh_ts) >= self.interval
+            if (self.get_payload().get("meta") or {}).get("empty") or stale:
                 try:
                     self.refresh()
                     m = self.get_payload().get("meta") or {}
                     print(
-                        f"[live_server] 自动刷新完成 ({self.last_duration}) · 数据日 {m.get('date')} · 宇宙 {m.get('universe')}",
+                        f"[live_server] 启动即时刷新完成 ({self.last_duration}) · 数据日 {m.get('date')} · 构建 {m.get('generated_at')}",
                         flush=True,
                     )
                 except Exception as exc:
+                    print(f"[live_server] 启动刷新异常: {exc}", flush=True)
+            else:
+                self.next_refresh_ts = self.last_refresh_ts + self.interval
+
+            while True:
+                wait_sec = max(5.0, self.next_refresh_ts - time.time())
+                if self._stop.wait(wait_sec):
+                    break
+                try:
+                    self.refresh()
+                    m = self.get_payload().get("meta") or {}
+                    print(
+                        f"[live_server] 自动3分钟刷新 #{self.refresh_count} ({self.last_duration}) · 数据日 {m.get('date')} · 构建 {m.get('generated_at')}",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    self.next_refresh_ts = time.time() + self.interval
                     print(f"[live_server] 定时刷新异常: {exc}", flush=True)
 
         th = threading.Thread(target=_loop, daemon=True)
@@ -179,8 +209,11 @@ def _make_handler(engine: LiveRadarEngine, access_token: str) -> type[BaseHTTPRe
                     "ok": True,
                     "date": m.get("date"),
                     "generated_at": m.get("generated_at"),
+                    "refresh_interval_sec": engine.interval,
+                    "next_refresh_in_sec": max(0, int(engine.next_refresh_ts - time.time())),
                     "refreshing": engine.refreshing,
                     "last_duration": engine.last_duration,
+                    "refresh_count": engine.refresh_count,
                 }
                 self._send(200, "application/json; charset=utf-8", json.dumps(info, ensure_ascii=False).encode("utf-8"))
             else:
@@ -208,7 +241,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="启动热点轮动雷达本地实时服务")
     ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"), help="监听地址（默认 127.0.0.1）")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "18766")), help="监听端口（默认 18766）")
-    ap.add_argument("--interval", type=int, default=int(os.environ.get("REFRESH_INTERVAL", "300")), help="后台自动刷新秒数（默认 300）")
+    ap.add_argument("--interval", type=int, default=int(os.environ.get("REFRESH_INTERVAL", "180")), help="后台自动刷新秒数（默认 180 秒 / 3 分钟）")
     ap.add_argument("--refresh-now", action="store_true", help="启动前先同步刷新一次最新数据")
     args = ap.parse_args()
 

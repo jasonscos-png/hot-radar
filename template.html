@@ -50,6 +50,9 @@ a{color:var(--teal)}
 .chip.idx{background:#fff;border:1px solid var(--line);box-shadow:var(--shadow)}
 .chip .idx-name{font-weight:600;color:var(--ink)}
 .chip .idx-val{color:var(--mut)}
+.chip.live-pill{background:var(--teal-soft);color:#0D6E63;border:1px solid rgba(14,147,132,.2)}
+.live-dot{width:7px;height:7px;border-radius:50%;background:var(--teal);display:inline-block;animation:pulse 2.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.85)}}
 .refresh-btn{
   appearance:none;border:1px solid var(--line);background:rgba(255,255,255,.78);color:var(--ink);
   padding:5px 11px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;
@@ -500,9 +503,9 @@ th{background:rgba(255,255,255,.62)}
     </div>
     <div class="top-meta">
       <span class="chip" id="meta-date">数据日 —</span>
-      <span class="chip hide-sm" id="meta-gen"></span>
+      <span class="chip live-pill" id="meta-gen"><span class="live-dot"></span><span id="meta-gen-txt">自动每3分钟更新</span></span>
       <span class="chip idx" id="idx-chip">指数 —</span>
-      <button class="refresh-btn" id="btn-refresh" type="button" title="拉取最新行情与热点快照">↻ 刷新</button>
+      <button class="refresh-btn" id="btn-refresh" type="button" title="立即重新拉取行情与热点快照">↻ 刷新</button>
     </div>
   </div>
 </header>
@@ -859,8 +862,7 @@ function breadthChart(container, rows){
 function renderHeader(){
   var meta = (R && R.meta) || {};
   $("#meta-date").textContent = meta.date ? "数据日 " + meta.date : "暂无数据";
-  var gen = $("#meta-gen");
-  if (meta.generated_at) gen.textContent = "构建于 " + meta.generated_at + (meta.universe ? " · " + meta.universe + "概念" : "");
+  updateLiveBadge();
   var chip = $("#idx-chip");
   chip.textContent = "";
   var idx = meta.index || {};
@@ -1694,9 +1696,36 @@ function renderAll(keepTab){
 }
 
 /* ----------------------------------------------------- live / static sync */
+var POLL_INTERVAL_SEC = 180;
+var NEXT_SYNC_AT = Date.now() + POLL_INTERVAL_SEC * 1000;
+var SYNC_IN_FLIGHT = false;
+
+function fmtCountdown(sec){
+  sec = Math.max(0, Math.floor(sec));
+  var m = Math.floor(sec / 60), s = sec % 60;
+  return m + ":" + (s < 10 ? "0" : "") + s;
+}
+
+function updateLiveBadge(){
+  var txt = $("#meta-gen-txt");
+  if (!txt) return;
+  var meta = (R && R.meta) || {};
+  var genAt = meta.generated_at ? meta.generated_at.slice(11) : "—";
+  var remain = Math.max(0, Math.ceil((NEXT_SYNC_AT - Date.now()) / 1000));
+  if (SYNC_IN_FLIGHT || meta.refreshing){
+    txt.textContent = "更新中… · 上次 " + genAt;
+  } else {
+    txt.textContent = "更新 " + genAt + " · " + fmtCountdown(remain) + " 后自动刷新";
+  }
+}
+
 function syncSnapshot(triggerBackend){
+  if (SYNC_IN_FLIGHT) return;
+  SYNC_IN_FLIGHT = true;
   var btn = $("#btn-refresh");
   if (btn){ btn.disabled = true; btn.textContent = triggerBackend ? "↻ 计算中..." : "↻ 同步中..."; }
+  updateLiveBadge();
+  var prevGen = (R && R.meta && R.meta.generated_at) || "";
   var url = triggerBackend ? "./api/refresh" : ("./api/radar.json?t=" + Date.now());
   fetch(url, { method: triggerBackend ? "POST" : "GET", cache: "no-store" })
     .then(function(resp){ if (!resp.ok) throw new Error("HTTP " + resp.status); return resp.json(); })
@@ -1704,12 +1733,29 @@ function syncSnapshot(triggerBackend){
       if (data && data.meta){
         R = data;
         window.__RADAR__ = data;
+        var iv = Number(data.meta.refresh_interval_sec) || POLL_INTERVAL_SEC;
+        POLL_INTERVAL_SEC = iv;
+        if (data.meta.next_refresh_ts && data.meta.next_refresh_ts * 1000 > Date.now() + 5000){
+          NEXT_SYNC_AT = data.meta.next_refresh_ts * 1000 + 2000;
+        } else {
+          NEXT_SYNC_AT = Date.now() + POLL_INTERVAL_SEC * 1000;
+        }
         renderAll(true);
+        // 若后台刚触发刷新尚未写完，8 秒后自动复查一次拿到最新时间戳
+        if (!triggerBackend && POLL_MODE === "live" && data.meta.refreshing){
+          setTimeout(function(){ syncSnapshot(false); }, 8000);
+        } else if (!triggerBackend && POLL_MODE === "live" && data.meta.generated_at === prevGen && data.meta.generated_ts && (Date.now()/1000 - data.meta.generated_ts) > POLL_INTERVAL_SEC + 10){
+          setTimeout(function(){ syncSnapshot(true); }, 1000);
+        }
       }
     })
-    .catch(function(){})
+    .catch(function(){
+      NEXT_SYNC_AT = Date.now() + 30000;
+    })
     .finally(function(){
+      SYNC_IN_FLIGHT = false;
       if (btn){ btn.disabled = false; btn.textContent = POLL_MODE === "live" ? "↻ 立即刷新" : "↻ 同步快照"; }
+      updateLiveBadge();
     });
 }
 
@@ -1718,14 +1764,26 @@ if (refBtn){
   refBtn.textContent = POLL_MODE === "live" ? "↻ 立即刷新" : "↻ 同步快照";
   refBtn.addEventListener("click", function(){ syncSnapshot(POLL_MODE === "live"); });
 }
-setInterval(function(){ syncSnapshot(false); }, 180000);
+
+setInterval(function(){
+  updateLiveBadge();
+  if (!SYNC_IN_FLIGHT && Date.now() >= NEXT_SYNC_AT){
+    syncSnapshot(false);
+  }
+}, 1000);
+
+document.addEventListener("visibilitychange", function(){
+  if (!document.hidden && Date.now() >= NEXT_SYNC_AT - 5000){
+    syncSnapshot(false);
+  }
+});
 
 if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0){
   navigator.serviceWorker.register("./sw.js").catch(function(){});
 }
 
 renderAll(false);
-if (!R || !R.meta || R.meta.empty){ syncSnapshot(false); }
+if (POLL_MODE === "live" || !R || !R.meta || R.meta.empty){ syncSnapshot(false); }
 })();
 </script>
 </body>

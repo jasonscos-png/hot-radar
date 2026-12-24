@@ -31,9 +31,11 @@ from config import (
     TZ,
 )
 from sources import (
+    _match_live_quote,
     _norm_name,
     fetch_benchmark_index,
     fetch_intraday_radar,
+    fetch_live_concept_quotes,
     fetch_market_breadth,
     fetch_platform_hot_stocks,
     fetch_stock_kline,
@@ -377,17 +379,19 @@ def build_radar_payload() -> dict[str, Any]:
     hot_code_set = {s["code"] for s in all_hot_stocks}
     zt_by_code = {s["code"]: s for s in (zt_snap.get("stocks") or [])}
 
-    # 第二阶段：并发拉取新闻/热股平台/盘口雷达/同花顺概念宇宙 K 线
+    # 第二阶段：并发拉取新闻/热股平台/盘口雷达/批量概念实时行情，再将今日实时行情合入概念宇宙 K 线
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_news = pool.submit(fetch_today_news_and_wires, zt_date, ths_hot, all_hot_stocks)
         f_plats = pool.submit(fetch_platform_hot_stocks, all_hot_stocks)
         f_radar = pool.submit(fetch_intraday_radar, zt_date, hot_code_set | set(zt_by_code.keys()), zt_by_code)
-        f_klines = pool.submit(fetch_universe_klines, ths_boards, ths_hot, target_date)
+        f_live_q = pool.submit(fetch_live_concept_quotes, ths_hot)
 
         news_pack = f_news.result()
         platforms = f_plats.result()
         intraday_radar = f_radar.result()
-        klines_map = f_klines.result()
+        live_quotes = f_live_q.result()
+
+    klines_map = fetch_universe_klines(ths_boards, ths_hot, target_date, live_quotes=live_quotes)
 
     # -----------------------------------------------------------------------
     # 第三阶段：构建概念宇宙矩阵并计算全量横截面五因子与 40 日动量 IC
@@ -406,6 +410,7 @@ def build_radar_payload() -> dict[str, Any]:
             continue
         seen_88.add(bk88)
         hot_hit = ths_hot_by_88.get(bk88) or ths_hot_by_norm.get(_norm_name(b["name"]))
+        lq_hit = _match_live_quote(hot_hit["name"] if hot_hit else b["name"], live_quotes)
         amt_last = bars[-1].get("amount", 0.0) / 1e8 if bars[-1].get("amount") else None
         pct_k = round((bars[-1]["close"] / bars[-2]["close"] - 1.0) * 100.0, 2) if len(bars) >= 2 and bars[-2]["close"] > 0 else 0.0
         universe_items.append({
@@ -413,9 +418,9 @@ def build_radar_payload() -> dict[str, Any]:
             "ths30": b["ths30"],
             "bk88": bk88,
             "name": hot_hit["name"] if hot_hit else b["name"],
-            "pct_live": hot_hit["pct"] if hot_hit else pct_k,
+            "pct_live": hot_hit["pct"] if hot_hit else (lq_hit["pct"] if lq_hit and lq_hit.get("pct") is not None else pct_k),
             "amount_yi": round(amt_last, 1) if amt_last else None,
-            "turnover": None,
+            "turnover": lq_hit.get("turnover") if lq_hit else None,
             "hot_rank": hot_hit.get("hot_rank") if hot_hit else None,
             "tag": hot_hit.get("tag", "") if hot_hit else "",
             "hot_tag": hot_hit.get("hot_tag", "") if hot_hit else "",
@@ -566,12 +571,18 @@ def build_radar_payload() -> dict[str, Any]:
     else:
         regime_label = "多空均衡"
 
-    # 流动性分层（今日量能/成交额最高 20% 板块均涨跌 - 最低 20% 板块均涨跌）
+    # 流动性分层（优先按今日换手率最高 20% 减 最低 20%，缺失时按成交额分层）
     liq_pairs = [
-        (u["amount_yi"], u["pct_live"])
+        (u["turnover"], u["pct_live"])
         for u in universe_items
-        if u.get("amount_yi") is not None and u.get("amount_yi", 0) > 0 and u.get("pct_live") is not None
+        if u.get("turnover") is not None and u.get("turnover", 0) > 0 and u.get("pct_live") is not None
     ]
+    if len(liq_pairs) < 25:
+        liq_pairs = [
+            (u["amount_yi"], u["pct_live"])
+            for u in universe_items
+            if u.get("amount_yi") is not None and u.get("amount_yi", 0) > 0 and u.get("pct_live") is not None
+        ]
     liq_spread = None
     if len(liq_pairs) >= 25:
         liq_pairs.sort(key=lambda x: x[0])
@@ -900,7 +911,9 @@ def build_radar_payload() -> dict[str, Any]:
         "meta": {
             "date": latest_date,
             "zt_date": zt_date,
-            "generated_at": now.strftime("%Y-%m-%d %H:%M"),
+            "generated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "generated_ts": int(now.timestamp()),
+            "refresh_interval_sec": 180,
             "universe": N,
             "index": idx_info,
         },

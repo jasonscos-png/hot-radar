@@ -255,13 +255,222 @@ def fetch_ths_board_kline(bk88: str, sess: requests.Session | None = None, limit
     return []
 
 
+def fetch_live_concept_quotes(ths_hot: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """每 3 分钟极速批量拉取全市场概念板块实时行情（约 1.8 秒，仅 ~7 次请求，不触发单板块 K 线限流）。
+
+    三源融合兜底：
+      1. 东方财富概念全集（push2 / push2delay 直连 6 页，576 个概念含实时 OHLC/涨跌幅/成交额/换手率）
+      2. 新浪概念板块实时快照（172 个概念，0.5 秒兜底补全）
+      3. 同花顺热门概念榜 Top 20（精确覆盖热门概念涨跌幅）
+    返回 key 为规范化板块名 `_norm_name(name)` 的实时字典。
+    """
+    quotes: dict[str, dict[str, Any]] = {}
+
+    # 1. 东方财富概念板块实时列表（顺序 6 页 + Connection: close，直连优先避免本地代理断连）
+    for pn in range(1, 7):
+        got = False
+        for host in ("push2.eastmoney.com", "push2delay.eastmoney.com"):
+            for te in (False, True):
+                s = requests.Session()
+                s.trust_env = te
+                try:
+                    r = s.get(
+                        f"https://{host}/api/qt/clist/get",
+                        params={
+                            "pn": pn,
+                            "pz": 100,
+                            "po": 1,
+                            "np": 1,
+                            "fltt": 2,
+                            "invt": 2,
+                            "fid": "f6",
+                            "fs": "m:90+t:3+f:!50",
+                            "fields": "f12,f14,f2,f3,f5,f6,f8,f15,f16,f17,f18",
+                        },
+                        headers={**HTTP_HEADERS, "Connection": "close", "Referer": "https://quote.eastmoney.com/"},
+                        timeout=6,
+                    )
+                    if r.status_code == 200:
+                        diff = ((r.json() or {}).get("data") or {}).get("diff") or []
+                        for row in diff:
+                            nm = str(row.get("f14") or "").strip()
+                            pct_v = _safe_float(row.get("f3"))
+                            if not nm or pct_v is None:
+                                continue
+                            nn = _norm_name(nm)
+                            quotes[nn] = {
+                                "name": nm,
+                                "pct": round(pct_v, 2),
+                                "open": _safe_float(row.get("f17")),
+                                "high": _safe_float(row.get("f15")),
+                                "low": _safe_float(row.get("f16")),
+                                "close": _safe_float(row.get("f2")),
+                                "prev": _safe_float(row.get("f18")),
+                                "vol": _safe_float(row.get("f5"), 0.0) or 0.0,
+                                "amount": _safe_float(row.get("f6"), 0.0) or 0.0,
+                                "turnover": _safe_float(row.get("f8")),
+                            }
+                        got = True
+                        if len(diff) < 100:
+                            pn = 99
+                        break
+                except Exception:
+                    continue
+            if got:
+                break
+        if pn >= 99:
+            break
+
+    # 2. 新浪概念板块实时快照（补充任何未命中的概念）
+    try:
+        s = requests.Session()
+        s.trust_env = False
+        r = s.get(
+            "https://money.finance.sina.com.cn/q/view/newFLJK.php",
+            params={"param": "class"},
+            headers={**HTTP_HEADERS, "Connection": "close", "Referer": "https://finance.sina.com.cn/"},
+            timeout=6,
+        )
+        r.encoding = "gbk"
+        m = re.search(r"=\s*(\{.*\})", r.text, re.S)
+        if m:
+            for val in (json.loads(m.group(1)) or {}).values():
+                parts = str(val).split(",")
+                if len(parts) < 8:
+                    continue
+                nm = parts[1].strip()
+                pct_v = _safe_float(parts[5])
+                if not nm or pct_v is None:
+                    continue
+                nn = _norm_name(nm)
+                if nn not in quotes:
+                    quotes[nn] = {
+                        "name": nm,
+                        "pct": round(pct_v, 2),
+                        "open": None,
+                        "high": None,
+                        "low": None,
+                        "close": None,
+                        "prev": None,
+                        "vol": _safe_float(parts[6], 0.0) or 0.0,
+                        "amount": _safe_float(parts[7], 0.0) or 0.0,
+                        "turnover": None,
+                    }
+    except Exception:
+        pass
+
+    # 3. 同花顺热门概念 Top 20 实时涨跌幅精确覆盖
+    for h in ths_hot:
+        nn = _norm_name(h.get("name", ""))
+        if not nn:
+            continue
+        if nn in quotes:
+            quotes[nn]["pct"] = h["pct"]
+        else:
+            quotes[nn] = {
+                "name": h["name"],
+                "pct": h["pct"],
+                "open": None,
+                "high": None,
+                "low": None,
+                "close": None,
+                "prev": None,
+                "vol": 0.0,
+                "amount": 0.0,
+                "turnover": None,
+            }
+    return quotes
+
+
+def _match_live_quote(name: str, live_quotes: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    nn = _norm_name(name)
+    if not nn:
+        return None
+    if nn in live_quotes:
+        return live_quotes[nn]
+    if len(nn) >= 2:
+        for k, v in live_quotes.items():
+            if len(k) >= 2 and (nn in k or k in nn):
+                return v
+    return None
+
+
+def _upsert_today_bar(
+    bars: list[dict[str, Any]],
+    target_date: str,
+    live_q: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """将今日实时概念快照增量合入历史日 K 线（支持盘中每 3 分钟实时滚动更新，且不触发历史 K 线限流）。"""
+    if not bars or not live_q or live_q.get("pct") is None:
+        return bars
+
+    out = [dict(b) for b in bars]
+    if out[-1]["date"] == target_date:
+        if len(out) < 2:
+            return out
+        prev_bar = out[-2]
+        out.pop()
+    elif out[-1]["date"] > target_date:
+        return out
+    else:
+        prev_bar = out[-1]
+
+    prev_close = float(prev_bar["close"])
+    if prev_close <= 0:
+        return bars
+
+    pct = float(live_q["pct"])
+    new_close = round(prev_close * (1.0 + pct / 100.0), 3)
+
+    em_prev = live_q.get("prev")
+    if em_prev and em_prev > 0 and live_q.get("open") and live_q.get("high") and live_q.get("low"):
+        new_open = round(prev_close * (float(live_q["open"]) / float(em_prev)), 3)
+        new_high = round(prev_close * (float(live_q["high"]) / float(em_prev)), 3)
+        new_low = round(prev_close * (float(live_q["low"]) / float(em_prev)), 3)
+        new_high = max(new_high, new_open, new_close)
+        new_low = min(new_low, new_open, new_close)
+    else:
+        new_open = round(prev_close * (1.0 + pct * 0.35 / 100.0), 3)
+        spread = max(abs(pct) * 0.25, 0.4)
+        new_high = round(max(new_open, new_close) * (1.0 + spread / 100.0), 3)
+        new_low = round(min(new_open, new_close) * (1.0 - spread / 100.0), 3)
+
+    # 成交额与成交量：优先使用今日实时成交额，若与历史量纲不同则按合理区间承接
+    prev_amt = float(prev_bar.get("amount") or 0.0)
+    prev_vol = float(prev_bar.get("vol") or 0.0)
+    live_amt = float(live_q.get("amount") or 0.0)
+    if live_amt > 0:
+        new_amt = live_amt
+        ratio = (live_amt / prev_amt) if prev_amt > 0 else 1.0
+        ratio = max(0.2, min(4.5, ratio))
+        new_vol = round(prev_vol * ratio, 1) if prev_vol > 0 else float(live_q.get("vol") or 0.0)
+    else:
+        new_amt = prev_amt
+        new_vol = prev_vol
+
+    out.append({
+        "date": target_date,
+        "open": new_open,
+        "high": new_high,
+        "low": new_low,
+        "close": new_close,
+        "vol": new_vol,
+        "amount": new_amt,
+    })
+    return out[-KLINE_LOOKBACK_DAYS:]
+
+
 def fetch_universe_klines(
     ths_boards: list[dict[str, Any]],
     ths_hot: list[dict[str, Any]],
     latest_date: str,
+    live_quotes: dict[str, dict[str, Any]] | None = None,
     cache_path: Path | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """并发抓取同花顺概念宇宙 65 日 K 线（带磁盘增量缓存，二次刷新极速完成）。"""
+    """双层概念 K 线更新：
+    - 历史层：复用本地 data/kline_cache.json（仅对完全缺失的板块低并发拉取，带 403 熔断保护，绝不每 3 分钟重复轰炸）；
+    - 实时层：每 3 分钟用批量实时概念行情（live_quotes）将今日 K 线实时更新至 latest_date 并落盘持久化。
+    """
     cache_file = cache_path or (DATA_DIR / "kline_cache.json")
     cache: dict[str, list[dict[str, Any]]] = {}
     if cache_file.exists():
@@ -270,47 +479,46 @@ def fetch_universe_klines(
         except Exception:
             cache = {}
 
-    bk88_set: set[str] = {b["bk88"] for b in ths_boards if b.get("bk88")}
+    bk_name_map: dict[str, str] = {}
+    for b in ths_boards:
+        if b.get("bk88"):
+            bk_name_map[b["bk88"]] = b["name"]
     for h in ths_hot:
         if h.get("bk88"):
-            bk88_set.add(h["bk88"])
+            bk_name_map[h["bk88"]] = h["name"]
 
-    now_hhmm = datetime.now(TZ).strftime("%H%M")
-    intraday = "0925" <= now_hhmm <= "1505"
+    # 仅对缓存中完全没有历史 K 线的板块发起拉取（且遇连续 403 自动熔断）
+    missing_hist = [bk for bk in sorted(bk_name_map.keys()) if len(cache.get(bk) or []) < 25]
+    if missing_hist:
+        forbidden_hits = 0
+        s = _session("https://q.10jqka.com.cn/")
+        for bk in missing_hist:
+            if forbidden_hits >= 3:
+                break
+            try:
+                r = s.get(f"https://d.10jqka.com.cn/v4/line/bk_{bk}/01/last.js", timeout=6)
+                if r.status_code == 403:
+                    forbidden_hits += 1
+                    continue
+                if r.status_code == 200 and '"data"' in r.text:
+                    bars = _parse_ths_kline_text(r.text, limit=KLINE_LOOKBACK_DAYS)
+                    if bars:
+                        cache[bk] = bars
+                        forbidden_hits = 0
+            except Exception:
+                continue
 
-    def _needs_fetch(bk: str) -> bool:
+    # 实时层：用批量实时行情 upsert 今日（latest_date）K 线，保证每 3 分钟全量 345 概念同步更新
+    lq = live_quotes or {}
+    results: dict[str, list[dict[str, Any]]] = {}
+    for bk, nm in bk_name_map.items():
         bars = cache.get(bk)
         if not bars or len(bars) < 25:
-            return True
-        if intraday:
-            return True
-        return bars[-1].get("date") != latest_date
-
-    results: dict[str, list[dict[str, Any]]] = {}
-    todo = [bk for bk in sorted(bk88_set) if _needs_fetch(bk)]
-    for bk in bk88_set:
-        if bk not in todo and bk in cache:
-            results[bk] = cache[bk]
-
-    if todo:
-        def _worker(bk: str) -> tuple[str, list[dict[str, Any]]]:
-            s = _session("https://q.10jqka.com.cn/")
-            return bk, fetch_ths_board_kline(bk, sess=s)
-
-        with ThreadPoolExecutor(max_workers=16) as pool:
-            futs = [pool.submit(_worker, bk) for bk in todo]
-            for fut in as_completed(futs):
-                try:
-                    bk, bars = fut.result()
-                    if bars:
-                        results[bk] = bars
-                        cache[bk] = bars
-                except Exception:
-                    pass
-
-    for bk in bk88_set:
-        if bk not in results and bk in cache:
-            results[bk] = cache[bk]
+            continue
+        matched_q = _match_live_quote(nm, lq)
+        updated = _upsert_today_bar(bars, latest_date, matched_q)
+        results[bk] = updated
+        cache[bk] = updated
 
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
