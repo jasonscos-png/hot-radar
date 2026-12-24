@@ -33,6 +33,7 @@ from config import (
 from sources import (
     _match_live_quote,
     _norm_name,
+    fetch_24h_summary,
     fetch_benchmark_index,
     fetch_intraday_radar,
     fetch_live_concept_quotes,
@@ -379,17 +380,19 @@ def build_radar_payload() -> dict[str, Any]:
     hot_code_set = {s["code"] for s in all_hot_stocks}
     zt_by_code = {s["code"]: s for s in (zt_snap.get("stocks") or [])}
 
-    # 第二阶段：并发拉取新闻/热股平台/盘口雷达/批量概念实时行情，再将今日实时行情合入概念宇宙 K 线
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    # 第二阶段：并发拉取新闻/热股平台/盘口雷达/批量概念实时行情/24小时市场热点汇总
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_news = pool.submit(fetch_today_news_and_wires, zt_date, ths_hot, all_hot_stocks)
         f_plats = pool.submit(fetch_platform_hot_stocks, all_hot_stocks)
         f_radar = pool.submit(fetch_intraday_radar, zt_date, hot_code_set | set(zt_by_code.keys()), zt_by_code)
         f_live_q = pool.submit(fetch_live_concept_quotes, ths_hot)
+        f_sum24 = pool.submit(fetch_24h_summary)
 
         news_pack = f_news.result()
         platforms = f_plats.result()
         intraday_radar = f_radar.result()
         live_quotes = f_live_q.result()
+        summary24h = f_sum24.result()
 
     klines_map = fetch_universe_klines(ths_boards, ths_hot, target_date, live_quotes=live_quotes)
 
@@ -976,6 +979,7 @@ def build_radar_payload() -> dict[str, Any]:
                 "liq_spread": liq_spread,
             },
         },
+        "summary24h": summary24h,
     }
 
     # 持久化最新快照到本地 data/radar_latest.json

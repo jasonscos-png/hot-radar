@@ -394,6 +394,75 @@ a.news-t:hover{color:var(--teal)}
 .hs-right{text-align:right}
 .hs-pct{font-weight:700;font-size:12.5px;font-variant-numeric:tabular-nums;display:block}
 .hs-heat{font-size:10px;color:#98A2B3;font-variant-numeric:tabular-nums;margin-top:1px;display:block}
+/* ------------------------------------------------ 24h highlights summary */
+.s24-quotes{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}
+.s24-q{
+  display:inline-flex;align-items:baseline;gap:6px;padding:6px 11px;border-radius:10px;
+  background:rgba(255,255,255,.62);border:1px solid rgba(255,255,255,.8);
+  font-size:12.5px;box-shadow:var(--shadow);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+}
+.s24-q .qn{font-weight:600;color:var(--ink)}
+.s24-q .qp{color:var(--mut);font-size:11.5px}
+.s24-ext{
+  margin-left:auto;display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;
+  background:var(--ink);color:#fff!important;text-decoration:none;font-size:12px;font-weight:600;
+}
+.s24-ext:hover{opacity:.88}
+.s24-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px}
+.s24-search{
+  margin-left:auto;border:1px solid var(--line);background:rgba(255,255,255,.78);border-radius:999px;
+  padding:4px 12px;font-size:12px;color:var(--ink);outline:none;min-width:160px;
+}
+.s24-search:focus{border-color:var(--teal);background:#fff}
+.s24-list{display:flex;flex-direction:column;gap:9px;max-height:820px;overflow:auto;padding-right:2px}
+.s24-card{
+  border:1px solid var(--line);border-radius:12px;padding:11px 13px;background:rgba(255,255,255,.68);
+  cursor:pointer;transition:border-color .15s,background .15s;
+}
+.s24-card:hover{border-color:rgba(14,147,132,.45);background:rgba(255,255,255,.88)}
+.s24-card.top{border-color:#F3C2C2;background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(255,246,246,.72))}
+.s24-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:5px}
+.s24-sc{
+  font:700 12px/1 var(--mono);padding:3px 7px;border-radius:6px;background:var(--gray-soft);color:#475467;
+}
+.s24-sc.hi{background:linear-gradient(135deg,#D93F3F,#F07167);color:#fff}
+.s24-sc.mid{background:var(--teal-soft);color:var(--teal)}
+.s24-dir{font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px}
+.s24-dir.pos{background:var(--red-soft);color:var(--red)}
+.s24-dir.neg{background:var(--green-soft);color:var(--green)}
+.s24-dir.neu{background:var(--gray-soft);color:#667085}
+.s24-meta{font-size:11.5px;color:#98A2B3;margin-left:auto;font-variant-numeric:tabular-nums}
+.s24-title{font-weight:700;font-size:14px;color:var(--ink);line-height:1.45;text-decoration:none;display:block;margin-bottom:4px}
+a.s24-title:hover{color:var(--teal)}
+.s24-sum{font-size:12.5px;color:#475467;line-height:1.6;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.s24-card.open .s24-sum{-webkit-line-clamp:unset;display:block}
+.s24-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.s24-tag{font-size:10.5px;padding:1px 6px;border-radius:4px;background:var(--teal-soft);color:var(--teal)}
+.s24-tag.pol{background:var(--amber-soft);color:#9A6D00}
+.s24-tag.stk{background:var(--blue-soft);color:#3A6FD8}
+.s24-detail{
+  margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--mut);
+  display:none;flex-direction:column;gap:4px;
+}
+.s24-card.open .s24-detail{display:flex}
+.s24-dims{display:flex;flex-wrap:wrap;gap:10px;font-variant-numeric:tabular-nums}
+.s24-dims b{color:var(--ink)}
+.s24-wl{display:flex;flex-direction:column;gap:8px}
+.s24-wl-row{display:grid;grid-template-columns:82px 1fr;gap:9px;align-items:baseline;padding-bottom:8px;border-bottom:1px dashed #F0F2F4;font-size:12.5px}
+.s24-wl-row:last-child{border-bottom:none;padding-bottom:0}
+.s24-wl-tag{font:700 11px/1.6 var(--mono);text-align:center;padding:1px 6px;border-radius:6px;background:var(--blue-soft);color:#3A6FD8;white-space:nowrap}
+.s24-wl-tag.prob{background:var(--amber-soft);color:#9A6D00}
+.s24-wl-t{font-weight:600;color:var(--ink);line-height:1.4}
+.s24-wl-m{font-size:11px;color:#98A2B3;margin-top:2px}
+.s24-inst-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px dashed #F0F2F4;font-size:12.5px}
+.s24-inst-row:last-child{border-bottom:none}
+.s24-srcs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.s24-src{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border-radius:8px;background:rgba(255,255,255,.6);border:1px solid var(--line);font-size:11.5px}
+.s24-src .dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--teal)}
+.s24-src .dot.off{background:#D0D5DD}
+.s24-src .dot.deg{background:var(--amber)}
+.s24-src .sn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#344054}
+.s24-src .sc{flex:none;color:#98A2B3;font-variant-numeric:tabular-nums;font-size:11px}
 /* --------------------------------------------------------- liquid glass */
 body{
   min-height:100vh;
@@ -499,7 +568,7 @@ th{background:rgba(255,255,255,.62)}
     <div class="brand">
       <span class="brand-dot" aria-hidden="true"></span>
       <h1>热点轮动雷达</h1>
-      <span class="sub">本地量化终端 · 题材热度 / 轮动 / 连板 / 题材热榜 / 因子</span>
+      <span class="sub">本地量化终端 · 题材热度 / 轮动 / 连板 / 题材热榜 / 因子 / 24h热点</span>
     </div>
     <div class="top-meta">
       <span class="chip" id="meta-date">数据日 —</span>
@@ -515,8 +584,9 @@ th{background:rgba(255,255,255,.62)}
     <button class="tab-btn" data-tab="hot"      aria-selected="true">今日热点</button>
     <button class="tab-btn" data-tab="rotation" aria-selected="false">轮动追踪</button>
     <button class="tab-btn" data-tab="zt"       aria-selected="false">连板梯队</button>
-    <button class="tab-btn" data-tab="news"     aria-selected="false">题材热榜</button>
-    <button class="tab-btn" data-tab="factor"   aria-selected="false">因子透视</button>
+    <button class="tab-btn" data-tab="news"       aria-selected="false">题材热榜</button>
+    <button class="tab-btn" data-tab="factor"     aria-selected="false">因子透视</button>
+    <button class="tab-btn" data-tab="summary24h" aria-selected="false">24h热点汇总</button>
   </div>
 </nav>
 
@@ -704,6 +774,44 @@ th{background:rgba(255,255,255,.62)}
         </div>
         <div id="family-list"></div>
         <div class="note" id="liq-note"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="tab-panel" id="tab-summary24h" aria-label="24-Hour Market Highlights Summary" hidden>
+    <div class="stats" id="s24-stats"></div>
+    <div class="s24-quotes" id="s24-quotes"></div>
+    <div class="grid g32">
+      <div class="panel">
+        <div class="panel-h">
+          <h2>24-Hour Market Highlights Summary · 24小时市场热点精编</h2>
+          <span class="hint" id="s24-meta-hint">四维综合评分（市场 / 政策 / 资金 / 权威）· 点击卡片展开全文与传导逻辑</span>
+        </div>
+        <div class="s24-tools" id="s24-tools"></div>
+        <div class="s24-list" id="s24-list"></div>
+      </div>
+      <div class="grid" style="align-content:start">
+        <div class="panel">
+          <div class="panel-h">
+            <h2>未来 5 天重磅前瞻 &amp; 预测市场赔率</h2>
+            <span class="hint">全球财经日历 · Polymarket</span>
+          </div>
+          <div class="s24-wl" id="s24-watchlist"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-h">
+            <h2>龙虎榜机构净买入 Top 3</h2>
+            <span class="hint" id="s24-inst-hint">东财公开龙虎榜席位</span>
+          </div>
+          <div id="s24-inst"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-h">
+            <h2>多源情报抓取状态</h2>
+            <span class="hint" id="s24-src-hint"></span>
+          </div>
+          <div class="s24-srcs" id="s24-srcs"></div>
+        </div>
       </div>
     </div>
   </section>
@@ -1663,6 +1771,198 @@ function renderFactors(){
     : "流动性分层：今日换手率最高 20% 板块平均涨跌 减 最低 20% 板块平均涨跌 = " + (liq > 0 ? "+" : "") + liq + " 个百分点。数值为正说明资金更集中在高换手题材。";
 }
 
+var S24_STATE = { region: "全部", dir: "全部", q: "" };
+
+function renderSummary24h(){
+  var s = (R && R.summary24h) || {};
+  var stats = $("#s24-stats"), quotesEl = $("#s24-quotes"), listEl = $("#s24-list");
+  var toolsEl = $("#s24-tools"), wlEl = $("#s24-watchlist"), instEl = $("#s24-inst"), srcsEl = $("#s24-srcs");
+  if (!stats || !listEl) return;
+
+  stats.textContent = ""; quotesEl.textContent = ""; listEl.textContent = "";
+  wlEl.textContent = ""; instEl.textContent = ""; srcsEl.textContent = "";
+
+  if (!s || s.empty){
+    listEl.appendChild(h("div", "empty", "暂无 24 小时热点汇总数据（等待下一次自动同步）"));
+    return;
+  }
+
+  var m = s.meta || {}, p = s.pulse || {};
+  stats.appendChild(statCard("24h 精编热点", m.hotspotCount != null ? m.hotspotCount : (s.data || []).length,
+    "事件 " + (m.eventCount || "—") + " · 原始 " + (m.rawCount || "—") + " 条", "up", "条"));
+  stats.appendChild(statCard("最高综合分", m.maxScore != null ? num(m.maxScore, 1) : "—",
+    "四维打分满分 100", "up"));
+  stats.appendChild(statCard("短线情绪", (m.sentiment || "—").split(" ")[0],
+    (m.sentiment || "").split(" ").slice(1).join(" ") + (p.sealRate != null ? " · 封板 " + p.sealRate + "%" : ""), "flat"));
+  stats.appendChild(statCard("两市成交", p.turnoverYi != null ? num(p.turnoverYi, 0) : "—",
+    "主力净流 " + (p.mainNetYi != null ? (p.mainNetYi > 0 ? "+" : "") + num(p.mainNetYi, 1) + " 亿" : "—"),
+    p.mainNetYi > 0 ? "up" : (p.mainNetYi < 0 ? "down" : "flat"), "亿"));
+  stats.appendChild(statCard("昨涨停均溢价", p.prevZtAvgPct != null ? (p.prevZtAvgPct > 0 ? "+" : "") + num(p.prevZtAvgPct, 2) : "—",
+    "红盘 " + (p.prevZtWinRate != null ? p.prevZtWinRate + "%" : "—") + (p.promoOverall && p.promoOverall.rate != null ? " · 晋级 " + p.promoOverall.rate + "%" : ""),
+    tone(p.prevZtAvgPct), "%"));
+  stats.appendChild(statCard("全球风险", m.vix || "—",
+    "信源在线 " + (m.onlineSources || "—") + "/" + (m.totalSources || "—"), "flat"));
+
+  var hint = $("#s24-meta-hint");
+  if (hint){
+    hint.textContent = (s.origin || "云端同步") + (m.generatedAt ? " · 简报生成 " + m.generatedAt : "")
+      + (m.tradeNote ? " · " + m.tradeNote : "");
+  }
+
+  // 一屏跨市场行情条 + 原版精编简报直达按钮
+  (p.quotes || []).forEach(function(q){
+    var box = h("span", "s24-q");
+    box.appendChild(h("span", "qn", q.name || q.code || "—"));
+    if (q.price != null) box.appendChild(h("span", "qp mono", num(q.price, q.price >= 100 ? 2 : 2)));
+    if (q.change_pct != null) box.appendChild(h("span", "mono " + tone(q.change_pct), pct(q.change_pct, 2)));
+    quotesEl.appendChild(box);
+  });
+  if (s.briefing_url){
+    var ext = h("a", "s24-ext", "打开精编杂志简报 ↗");
+    ext.href = s.briefing_url; ext.target = "_blank"; ext.rel = "noopener";
+    quotesEl.appendChild(ext);
+  }
+
+  // 筛选工具条（地域 + 情绪方向 + 关键词搜索）
+  toolsEl.textContent = "";
+  ["全部", "国内", "海外", "跨市场"].forEach(function(rg){
+    var b = h("button", "tag-chip" + (S24_STATE.region === rg ? " on" : ""), rg);
+    b.type = "button";
+    b.addEventListener("click", function(){ S24_STATE.region = rg; renderSummary24hList(s.data || []); updateS24ToolActive(); });
+    b.dataset.rg = rg;
+    toolsEl.appendChild(b);
+  });
+  ["全部", "偏积极", "偏谨慎", "中性观察"].forEach(function(dr){
+    var label = dr === "全部" ? "全部方向" : dr;
+    var b = h("button", "tag-chip" + (S24_STATE.dir === dr ? " on" : ""), label);
+    b.type = "button";
+    b.addEventListener("click", function(){ S24_STATE.dir = dr; renderSummary24hList(s.data || []); updateS24ToolActive(); });
+    b.dataset.dr = dr;
+    toolsEl.appendChild(b);
+  });
+  var inp = h("input", "s24-search");
+  inp.type = "search"; inp.placeholder = "搜索标题/板块/个股..."; inp.value = S24_STATE.q;
+  inp.addEventListener("input", function(){ S24_STATE.q = inp.value.trim().toLowerCase(); renderSummary24hList(s.data || []); });
+  toolsEl.appendChild(inp);
+
+  function updateS24ToolActive(){
+    toolsEl.querySelectorAll("[data-rg]").forEach(function(el){ el.classList.toggle("on", el.dataset.rg === S24_STATE.region); });
+    toolsEl.querySelectorAll("[data-dr]").forEach(function(el){ el.classList.toggle("on", el.dataset.dr === S24_STATE.dir); });
+  }
+
+  renderSummary24hList(s.data || []);
+
+  // 未来 5 天重磅前瞻 & Polymarket
+  var wl = s.watchlist || [];
+  if (!wl.length) wlEl.appendChild(h("div", "news-empty", "暂无前瞻事件"));
+  wl.forEach(function(w){
+    var row = h("div", "s24-wl-row");
+    var isProb = String(w.tag || "").indexOf("%") >= 0;
+    row.appendChild(h("span", "s24-wl-tag" + (isProb ? " prob" : ""), w.tag || "—"));
+    var right = h("div");
+    right.appendChild(h("div", "s24-wl-t", w.title || "—"));
+    if (w.meta) right.appendChild(h("div", "s24-wl-m", w.meta));
+    row.appendChild(right);
+    wlEl.appendChild(row);
+  });
+
+  // 龙虎榜机构净买入 Top 3
+  var insts = p.instTop3 || [];
+  if ($("#s24-inst-hint") && p.tradeDate) $("#s24-inst-hint").textContent = "盘面基线 " + p.tradeDate;
+  if (!insts.length) instEl.appendChild(h("div", "news-empty", "暂无机构龙虎榜数据"));
+  insts.forEach(function(it, i){
+    var row = h("div", "s24-inst-row");
+    var left = h("div");
+    left.appendChild(h("b", null, (i + 1) + ". " + (it.name || it.code || "—") + " "));
+    left.appendChild(h("span", "mono", it.code || ""));
+    left.appendChild(h("div", "s24-wl-m", "机构买 " + (it.buy_times || 0) + " 席 · 卖 " + (it.sell_times || 0) + " 席"));
+    row.appendChild(left);
+    var right = h("div"); right.style.textAlign = "right";
+    right.appendChild(h("div", "mono up", "+" + num(it.net_buy_yi, 2) + " 亿"));
+    right.appendChild(h("div", "mono " + tone(it.change_pct), pct(it.change_pct, 2)));
+    row.appendChild(right);
+    instEl.appendChild(row);
+  });
+
+  // 信源状态
+  var srcs = s.sources || [];
+  if ($("#s24-src-hint")) $("#s24-src-hint").textContent = "在线 " + (m.onlineSources || 0) + "/" + (m.totalSources || srcs.length);
+  srcs.forEach(function(sc){
+    var box = h("div", "s24-src");
+    var dot = h("span", "dot" + (!sc.ok ? " off" : (sc.degraded ? " deg" : "")));
+    box.appendChild(dot);
+    box.appendChild(h("span", "sn", sc.name || "—"));
+    box.appendChild(h("span", "sc", (sc.raw != null ? sc.raw : 0) + "条"));
+    box.title = (sc.name || "") + " · " + (sc.status || "");
+    srcsEl.appendChild(box);
+  });
+}
+
+function renderSummary24hList(allItems){
+  var listEl = $("#s24-list");
+  if (!listEl) return;
+  listEl.textContent = "";
+  var filtered = allItems.filter(function(it){
+    if (S24_STATE.region !== "全部" && it.region !== S24_STATE.region) return false;
+    if (S24_STATE.dir !== "全部" && it.direction !== S24_STATE.dir) return false;
+    if (S24_STATE.q){
+      var blob = ((it.title || "") + " " + (it.summary || "") + " " + (it.sector || "") + " " + (it.sectors || []).join(" ") + " " + (it.stocks || []).join(" ")).toLowerCase();
+      if (blob.indexOf(S24_STATE.q) < 0) return false;
+    }
+    return true;
+  });
+  if (!filtered.length){
+    listEl.appendChild(h("div", "empty", "无匹配热点条目"));
+    return;
+  }
+  filtered.forEach(function(it, idx){
+    var sc = Number(it.score || 0);
+    var card = h("div", "s24-card" + (idx < 3 && sc >= 80 ? " top" : ""));
+    var head = h("div", "s24-head");
+    head.appendChild(h("span", "s24-sc" + (sc >= 80 ? " hi" : (sc >= 65 ? " mid" : "")), num(sc, 1)));
+    var dirCls = it.direction === "偏积极" ? "pos" : (it.direction === "偏谨慎" ? "neg" : "neu");
+    head.appendChild(h("span", "s24-dir " + dirCls, it.direction || "中性观察"));
+    if (it.eventName) head.appendChild(h("span", "mini-tag", it.eventName));
+    head.appendChild(h("span", "s24-meta", (it.region || "") + " · " + (it.source || "") + (it.time ? " · " + it.time : "")));
+    card.appendChild(head);
+
+    var tt;
+    if (it.url){
+      tt = h("a", "s24-title", it.title || "—");
+      tt.href = it.url; tt.target = "_blank"; tt.rel = "noopener";
+      tt.addEventListener("click", function(ev){ ev.stopPropagation(); });
+    } else {
+      tt = h("div", "s24-title", it.title || "—");
+    }
+    card.appendChild(tt);
+    if (it.summary) card.appendChild(h("div", "s24-sum", it.summary));
+
+    var tags = h("div", "s24-tags");
+    (it.sectors || []).slice(0, 3).forEach(function(sec){ tags.appendChild(h("span", "s24-tag", sec)); });
+    if (it.policyLevel && it.policyLevel !== "无明确政策") tags.appendChild(h("span", "s24-tag pol", it.policyLevel));
+    (it.stocks || []).slice(0, 3).forEach(function(stk){ tags.appendChild(h("span", "s24-tag stk", stk)); });
+    if (tags.childNodes.length) card.appendChild(tags);
+
+    var det = h("div", "s24-detail");
+    var dm = it.dims || {};
+    if (dm.market != null){
+      var drow = h("div", "s24-dims");
+      [["市场", dm.market], ["政策", dm.policy], ["资金", dm.capital], ["权威", dm.auth]].forEach(function(pair){
+        var sp = h("span"); sp.appendChild(document.createTextNode(pair[0] + " ")); sp.appendChild(h("b", null, num(pair[1], 0)));
+        drow.appendChild(sp);
+      });
+      det.appendChild(drow);
+    }
+    var imp = it.impact || {};
+    if (imp.transmission) det.appendChild(h("div", null, "传导逻辑：" + imp.transmission));
+    if (imp.spread) det.appendChild(h("div", null, "传播与共振：" + imp.spread));
+    card.appendChild(det);
+
+    card.addEventListener("click", function(){ card.classList.toggle("open"); });
+    listEl.appendChild(card);
+  });
+}
+
 function switchTab(name){
   document.querySelectorAll(".tab-btn").forEach(function(b){ b.setAttribute("aria-selected", b.getAttribute("data-tab") === name ? "true" : "false"); });
   document.querySelectorAll(".tab-panel").forEach(function(p){ p.hidden = p.id !== ("tab-" + name); });
@@ -1674,7 +1974,7 @@ document.getElementById("tabs").addEventListener("click", function(e){
 });
 window.addEventListener("hashchange", function(){
   var n = (location.hash || "").replace("#", "");
-  if (["hot", "rotation", "zt", "news", "factor"].indexOf(n) >= 0) switchTab(n);
+  if (["hot", "rotation", "zt", "news", "factor", "summary24h"].indexOf(n) >= 0) switchTab(n);
 });
 
 function renderAll(keepTab){
@@ -1688,9 +1988,10 @@ function renderAll(keepTab){
   renderZT();
   renderNews();
   renderFactors();
+  renderSummary24h();
   if (!keepTab){
     var initial = (location.hash || "").replace("#", "");
-    var valid = ["hot", "rotation", "zt", "news", "factor"];
+    var valid = ["hot", "rotation", "zt", "news", "factor", "summary24h"];
     switchTab(valid.indexOf(initial) >= 0 ? initial : "hot");
   }
 }

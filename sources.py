@@ -1291,3 +1291,103 @@ def fetch_intraday_radar(
     watched = [x for x in out if x["in_watch"] or x["lbc"]]
     others = [x for x in out if not (x["in_watch"] or x["lbc"])]
     return (watched + others)[:12]
+
+
+# ---------------------------------------------------------------------------
+# 8. 24-Hour Market Highlights Summary（对接 24 小时热点驾驶舱实时快照）
+# ---------------------------------------------------------------------------
+def fetch_24h_summary(cache_path: Path | None = None) -> dict[str, Any]:
+    """同步拉取 24 小时市场热点汇总（a-share-hotspot-briefing）最新结构化快照。
+
+    拉取优先级：
+      1. 本机 24 小时热点实时服务 http://127.0.0.1:18765/api/live（若已启动）
+      2. 公网 GitHub Pages 云端快照 https://jasonscos-png.github.io/a-share-hotspot-briefing/api/live.json
+      3. 本地磁盘缓存 data/summary24h_cache.json 兜底
+    """
+    cache_file = cache_path or (DATA_DIR / "summary24h_cache.json")
+    raw: dict[str, Any] | None = None
+    origin_label = ""
+
+    # 1. 本地实时 18765 优先（极速 20ms）
+    try:
+        s_loc = requests.Session()
+        s_loc.trust_env = False
+        r = s_loc.get("http://127.0.0.1:18765/api/live", timeout=1.5)
+        if r.status_code == 200:
+            j = r.json()
+            if isinstance(j, dict) and j.get("data"):
+                raw = j
+                origin_label = "本地 18765 实时同步"
+    except Exception:
+        pass
+
+    # 2. 公网 GitHub Pages 云端同步（本地未开 18765 或在 GitHub Actions 运行时使用）
+    if raw is None:
+        url = "https://jasonscos-png.github.io/a-share-hotspot-briefing/api/live.json"
+        for te in (True, False):
+            s = requests.Session()
+            s.trust_env = te
+            s.headers.update(HTTP_HEADERS)
+            try:
+                r = s.get(url, timeout=10)
+                if r.status_code == 200:
+                    j = r.json()
+                    if isinstance(j, dict) and j.get("data"):
+                        raw = j
+                        origin_label = "云端 24h 热点同步"
+                        break
+            except Exception:
+                continue
+
+    # 3. 磁盘缓存兜底
+    if raw is None and cache_file.exists():
+        try:
+            raw = json.loads(cache_file.read_text(encoding="utf-8"))
+            origin_label = "本地缓存快照"
+        except Exception:
+            raw = None
+
+    if not isinstance(raw, dict):
+        return {"empty": True, "briefing_url": "https://jasonscos-png.github.io/a-share-hotspot-briefing/briefing.html"}
+
+    # 精简保留 Top 45 热点条目以控制 radar.json 体积，同时完整保留 meta / pulse / watchlist / sources
+    items_trimmed = []
+    for it in (raw.get("data") or [])[:45]:
+        items_trimmed.append({
+            "id": it.get("id"),
+            "eventName": it.get("eventName") or "",
+            "title": it.get("title") or "",
+            "summary": (it.get("summary") or "")[:360],
+            "score": it.get("score"),
+            "sector": it.get("sector") or "",
+            "sectors": (it.get("sectors") or [])[:4],
+            "stocks": (it.get("stocks") or [])[:4],
+            "region": it.get("region") or "国内",
+            "source": it.get("source") or "",
+            "url": it.get("url") or "",
+            "time": it.get("time") or "",
+            "direction": it.get("direction") or "中性观察",
+            "policyLevel": it.get("policyLevel") or "",
+            "keywords": (it.get("keywords") or [])[:4],
+            "dims": it.get("dims") or {},
+            "impact": it.get("impact") or {},
+        })
+
+    pack = {
+        "empty": False,
+        "origin": origin_label,
+        "briefing_url": "https://jasonscos-png.github.io/a-share-hotspot-briefing/briefing.html",
+        "cockpit_url": "https://jasonscos-png.github.io/a-share-hotspot-briefing/",
+        "meta": raw.get("meta") or {},
+        "pulse": raw.get("pulse") or {},
+        "watchlist": (raw.get("watchlist") or [])[:10],
+        "sources": (raw.get("sources") or [])[:15],
+        "data": items_trimmed,
+    }
+
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(pack, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    except Exception:
+        pass
+    return pack
