@@ -281,11 +281,15 @@ tbody td:first-child{color:var(--mut);font-variant-numeric:tabular-nums}
 .fleg .row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:#344054}
 .fleg .sw{width:10px;height:10px;border-radius:3px;flex:none}
 .fleg .pctv{margin-left:auto;color:var(--mut);font-variant-numeric:tabular-nums}
-.family-row{display:grid;grid-template-columns:110px 1.2fr 1fr 74px;gap:10px;padding:9px 0;border-bottom:1px dashed var(--line);font-size:12.5px;align-items:center}
+.family-row{display:grid;grid-template-columns:86px 1.35fr 112px 54px;gap:10px;padding:10px 0;border-bottom:1px dashed var(--line);font-size:12.5px;align-items:center}
 .family-row:last-child{border-bottom:none}
-.family-row .fname{font-weight:600}
-.family-row .fmeta{color:var(--mut)}
-.usable{justify-self:end;font-size:11px;padding:1px 8px;border-radius:5px;background:var(--teal-soft);color:var(--teal);font-weight:600}
+.family-row .fname{font-weight:700;color:var(--ink)}
+.family-row .fmeta{color:var(--mut);line-height:1.45}
+.family-row .fsub{font-size:11px;color:#98A2B3;margin-top:2px}
+.family-row .fval{text-align:right;line-height:1.35}
+.family-row .fsp{font-weight:700;font-size:13px}
+.family-row .fsig{font-size:11px;color:var(--mut)}
+.usable{justify-self:end;font-size:11px;padding:2px 8px;border-radius:5px;background:var(--teal-soft);color:var(--teal);font-weight:600}
 .usable.no{background:var(--gray-soft);color:#98A2B3}
 .regime-big{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
 .regime-big .lbl{font-size:26px;font-weight:700;letter-spacing:1px}
@@ -770,7 +774,7 @@ th{background:rgba(255,255,255,.62)}
       </div>
       <div class="panel">
         <div class="panel-h">
-          <h2>主流因子家族</h2><span class="hint">看板可直算的以“可用”标注</span>
+          <h2>主流因子家族</h2><span class="hint">全市场 500 活跃股实时估值 / 财报成长 / 市值 / 量价实测（多空 20% 收益差）</span>
         </div>
         <div id="family-list"></div>
         <div class="note" id="liq-note"></div>
@@ -1653,7 +1657,8 @@ function renderToday(){
   if (!days.length) c2.appendChild(h("div", "news-empty", "暂无数据"));
   days.forEach(function(d){
     if (total >= 9) return;
-    c2.appendChild(h("div", "news-day", d.day ? d.day.slice(5) : ""));
+    var dayLbl = d.day ? (/^\d{4}-\d{2}-\d{2}$/.test(d.day) ? d.day.slice(5) : d.day) : "";
+    c2.appendChild(h("div", "news-day", dayLbl));
     (d.items || []).forEach(function(it){
       if (total >= 9) return; total += 1;
       var row = newsEvRow(it, total - 1, false);
@@ -1749,8 +1754,18 @@ function renderFactors(){
   (f.families || []).forEach(function(x){
     var row = h("div", "family-row");
     row.appendChild(h("div", "fname", x.name));
-    row.appendChild(h("div", "fmeta", x.indicator));
-    row.appendChild(h("div", "fmeta", x.logic));
+    var mid = h("div", "fmeta");
+    mid.appendChild(document.createTextNode((x.indicator || "") + (x.logic ? " · " + x.logic : "")));
+    if (x.detail) mid.appendChild(h("div", "fsub", x.detail));
+    row.appendChild(mid);
+    var val = h("div", "fval");
+    if (x.spread != null){
+      val.appendChild(h("div", "fsp mono " + tone(x.spread), pct(x.spread, 2)));
+    } else {
+      val.appendChild(h("div", "fsp mono flat", "—"));
+    }
+    if (x.signal) val.appendChild(h("div", "fsig", x.signal));
+    row.appendChild(val);
     row.appendChild(h("div", "usable" + (x.usable ? "" : " no"), x.usable ? "可用" : "需数据"));
     fam.appendChild(row);
   });

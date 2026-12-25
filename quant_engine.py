@@ -35,6 +35,7 @@ from sources import (
     _norm_name,
     fetch_24h_summary,
     fetch_benchmark_index,
+    fetch_factor_universe_snapshot,
     fetch_intraday_radar,
     fetch_live_concept_quotes,
     fetch_market_breadth,
@@ -277,69 +278,220 @@ def _build_anomaly_items(
     return items
 
 
+def _compute_factor_families(
+    factor_snap: dict[str, Any],
+    mom_ic: float,
+    liq_spread_board: float | None,
+) -> tuple[list[dict[str, Any]], float | None]:
+    """基于全市场 500 活跃股实时估值/财报成长/市值/动量/换手截面，实测全部 6 大主流因子家族。"""
+    stocks = factor_snap.get("stocks") or []
+    report_label = factor_snap.get("report_label") or "最新财报"
+
+    def _quintile_spread(pairs: list[tuple[float, float]], high_minus_low: bool = True) -> tuple[float | None, int]:
+        clean = [(x, y) for x, y in pairs if x is not None and y is not None and math.isfinite(x) and math.isfinite(y)]
+        n = len(clean)
+        if n < 25:
+            return None, n
+        clean.sort(key=lambda t: t[0])
+        k = max(5, n // 5)
+        lo_m = float(np.mean([t[1] for t in clean[:k]]))
+        hi_m = float(np.mean([t[1] for t in clean[-k:]]))
+        sp = (hi_m - lo_m) if high_minus_low else (lo_m - hi_m)
+        return round(sp, 2), n
+
+    # 1. 动量因子（20日 + 60日复合动量 Top20% - Bottom20%）
+    mom_pairs = []
+    for s in stocks:
+        r20, r60 = s.get("r20"), s.get("r60")
+        if r20 is not None and r60 is not None:
+            mom_pairs.append((0.5 * r20 + 0.5 * r60, s["pct"]))
+        elif r20 is not None:
+            mom_pairs.append((r20, s["pct"]))
+    sp_mom, n_mom = _quintile_spread(mom_pairs, high_minus_low=True)
+
+    # 2. 反转因子（近 5 日跌幅最大 20% 减 涨幅最大 20% -> 超跌修复收益）
+    rev_pairs = [(s.get("r5"), s["pct"]) for s in stocks if s.get("r5") is not None]
+    sp_rev, n_rev = _quintile_spread(rev_pairs, high_minus_low=False)
+
+    # 3. 价值因子（PE(TTM) > 0 且 PB > 0 的横截面 EP+BP 复合排名：低估值 20% 减 高估值 20%）
+    val_rows = [
+        s for s in stocks
+        if s.get("pe") is not None and 0 < s["pe"] < 300 and s.get("pb") is not None and 0 < s["pb"] < 50
+    ]
+    sp_val, n_val = None, len(val_rows)
+    med_pe = round(float(np.median([s["pe"] for s in val_rows])), 1) if val_rows else None
+    med_pb = round(float(np.median([s["pb"] for s in val_rows])), 2) if val_rows else None
+    if len(val_rows) >= 25:
+        ep = np.array([1.0 / s["pe"] for s in val_rows], dtype=float)
+        bp = np.array([1.0 / s["pb"] for s in val_rows], dtype=float)
+        comp_val = 0.5 * _rankdata(ep) + 0.5 * _rankdata(bp)
+        sp_val, n_val = _quintile_spread([(float(comp_val[i]), val_rows[i]["pct"]) for i in range(len(val_rows))], high_minus_low=True)
+
+    # 4. 成长因子（最新季报 营收同比 YSTZ + 归母净利同比 SJLTZ 复合分位：高成长 20% 减 低成长 20%）
+    grow_rows = [
+        s for s in stocks
+        if s.get("rev_yoy") is not None and s.get("net_yoy") is not None
+        and -100 <= s["rev_yoy"] <= 1000 and -500 <= s["net_yoy"] <= 2000
+    ]
+    sp_grow, n_grow = None, len(grow_rows)
+    med_rev = round(float(np.median([s["rev_yoy"] for s in grow_rows])), 1) if grow_rows else None
+    med_net = round(float(np.median([s["net_yoy"] for s in grow_rows])), 1) if grow_rows else None
+    if len(grow_rows) >= 25:
+        ry = np.array([s["rev_yoy"] for s in grow_rows], dtype=float)
+        ny = np.array([s["net_yoy"] for s in grow_rows], dtype=float)
+        comp_g = 0.5 * _rankdata(ry) + 0.5 * _rankdata(ny)
+        sp_grow, n_grow = _quintile_spread([(float(comp_g[i]), grow_rows[i]["pct"]) for i in range(len(grow_rows))], high_minus_low=True)
+
+    # 5. 市值因子（总市值 大盘 20% 减 小盘 20%：正=大盘占优，负=小盘占优）
+    size_rows = [s for s in stocks if s.get("zsz") is not None and s["zsz"] > 0]
+    sp_size, n_size = _quintile_spread([(s["zsz"], s["pct"]) for s in size_rows], high_minus_low=True)
+    med_zsz = round(float(np.median([s["zsz"] for s in size_rows])), 0) if size_rows else None
+
+    # 6. 流动性因子（换手率 高换手 20% 减 低换手 20%）
+    liq_rows = [s for s in stocks if s.get("hsl") is not None and s["hsl"] > 0]
+    sp_liq, n_liq = _quintile_spread([(s["hsl"], s["pct"]) for s in liq_rows], high_minus_low=True)
+    if sp_liq is None:
+        sp_liq = liq_spread_board
+
+    def _sig(sp: float | None, pos_lbl: str, neg_lbl: str, flat_lbl: str = "风格均衡") -> str:
+        if sp is None:
+            return "采样中"
+        if sp >= 0.25:
+            return pos_lbl
+        if sp <= -0.25:
+            return neg_lbl
+        return flat_lbl
+
+    families: list[dict[str, Any]] = []
+    for base in FACTOR_FAMILIES:
+        k = base.get("key")
+        row = dict(base)
+        if k == "momentum":
+            row["spread"] = sp_mom
+            row["sample_n"] = n_mom
+            row["signal"] = _sig(sp_mom, "动量走强", "动量回撤")
+            row["detail"] = f"近20日动量IC {mom_ic:+.4f} · 样本 {n_mom} 只"
+            row["usable"] = sp_mom is not None
+        elif k == "reversal":
+            row["spread"] = sp_rev
+            row["sample_n"] = n_rev
+            row["signal"] = _sig(sp_rev, "超跌修复", "强者续强")
+            row["detail"] = f"5日弱势20% 减 强势20% · 样本 {n_rev} 只"
+            row["usable"] = sp_rev is not None
+        elif k == "value":
+            row["spread"] = sp_val
+            row["sample_n"] = n_val
+            row["signal"] = _sig(sp_val, "低估值占优", "高估值占优")
+            row["detail"] = (
+                f"中位 PE {med_pe} / PB {med_pb} · 样本 {n_val} 只"
+                if med_pe is not None and med_pb is not None
+                else f"样本 {n_val} 只"
+            )
+            row["usable"] = sp_val is not None
+        elif k == "growth":
+            row["spread"] = sp_grow
+            row["sample_n"] = n_grow
+            row["signal"] = _sig(sp_grow, "高成长占优", "成长承压")
+            row["detail"] = (
+                f"{report_label} 中位营收 {med_rev:+.1f}% / 净利 {med_net:+.1f}% · 样本 {n_grow} 只"
+                if med_rev is not None and med_net is not None
+                else f"{report_label} · 样本 {n_grow} 只"
+            )
+            row["usable"] = sp_grow is not None
+        elif k == "size":
+            row["spread"] = sp_size
+            row["sample_n"] = n_size
+            row["signal"] = _sig(sp_size, "大盘占优", "小盘占优")
+            row["detail"] = f"中位总市值 {med_zsz:.0f} 亿 · 样本 {n_size} 只" if med_zsz else f"样本 {n_size} 只"
+            row["usable"] = sp_size is not None
+        elif k == "liquidity":
+            row["spread"] = sp_liq
+            row["sample_n"] = n_liq
+            row["signal"] = _sig(sp_liq, "高换手占优", "低换手防御")
+            row["detail"] = f"高换手20% 减 低换手20% · 样本 {n_liq} 只"
+            row["usable"] = sp_liq is not None
+        families.append(row)
+
+    return families, (liq_spread_board if liq_spread_board is not None else sp_liq)
+
+
 def _score_constituent_stocks(
     members: list[dict[str, Any]],
     hot_code_set: set[str],
 ) -> list[dict[str, Any]]:
-    """对主线代表板块前若干强势成分股进行动量打分，选出最强的 3 只个股。"""
-    cands = members[:8]
+    """对主线代表板块前若干强势成分股进行动量打分，确保稳定输出最强的 3 只个股。"""
+    cands = members[:12]
     if not cands:
         return []
 
-    def _eval_stk(m: dict[str, Any]) -> dict[str, Any] | None:
+    def _eval_stk(m: dict[str, Any]) -> dict[str, Any]:
         bars = fetch_stock_kline(m["code"], days=30)
-        if len(bars) < 12:
-            return None
-        closes = np.array([b["close"] for b in bars], dtype=float)
-        highs = np.array([b["high"] for b in bars], dtype=float)
-        lows = np.array([b["low"] for b in bars], dtype=float)
-        vols = np.array([b["vol"] for b in bars], dtype=float)
-
-        r5 = round(float((closes[-1] / closes[-6] - 1.0) * 100.0), 1) if len(closes) >= 6 and closes[-6] > 0 else 0.0
-        r10 = round(float((closes[-1] / closes[-11] - 1.0) * 100.0), 1) if len(closes) >= 11 and closes[-11] > 0 else r5
-        v5 = float(vols[-5:].mean()) if len(vols) >= 5 else float(vols.mean())
-        v20 = float(vols[-20:].mean()) if len(vols) >= 20 else float(vols.mean())
-        vol_ratio = round(v5 / v20, 2) if v20 > 0 else 1.0
-
-        hi20 = float(highs[-20:].max())
-        lo20 = float(lows[-20:].min())
-        pos20 = round((float(closes[-1]) - lo20) / (hi20 - lo20), 2) if hi20 > lo20 else 0.5
-
-        ma5 = float(closes[-5:].mean())
-        ma10 = float(closes[-10:].mean())
-        ma20 = float(closes[-20:].mean()) if len(closes) >= 20 else ma10
-        bull = ma5 > ma10 > ma20
         is_hot = m["code"] in hot_code_set
+        if len(bars) >= 10:
+            closes = np.array([b["close"] for b in bars], dtype=float)
+            highs = np.array([b["high"] for b in bars], dtype=float)
+            lows = np.array([b["low"] for b in bars], dtype=float)
+            vols = np.array([b["vol"] for b in bars], dtype=float)
 
-        score = round(
-            0.045 * r5 + 0.030 * r10 + 0.25 * min(vol_ratio, 5.0) + 0.6 * pos20 + (0.35 if bull else 0.0) + (0.40 if is_hot else 0.0),
-            2,
-        )
-        parts = [
-            f"5日{r5:+.1f}%",
-            f"10日{r10:+.1f}%",
-            f"量比{vol_ratio:.1f}x",
-            f"20日位置{int(round(pos20 * 100))}%",
-        ]
-        if bull:
-            parts.append("多头排列")
+            r5 = round(float((closes[-1] / closes[-6] - 1.0) * 100.0), 1) if len(closes) >= 6 and closes[-6] > 0 else m["pct"]
+            r10 = round(float((closes[-1] / closes[-11] - 1.0) * 100.0), 1) if len(closes) >= 11 and closes[-11] > 0 else r5
+            v5 = float(vols[-5:].mean()) if len(vols) >= 5 else float(vols.mean())
+            v20 = float(vols[-20:].mean()) if len(vols) >= 20 else float(vols.mean())
+            vol_ratio = round(v5 / v20, 2) if v20 > 0 else 1.0
+
+            hi20 = float(highs[-20:].max())
+            lo20 = float(lows[-20:].min())
+            pos20 = round((float(closes[-1]) - lo20) / (hi20 - lo20), 2) if hi20 > lo20 else 0.5
+
+            ma5 = float(closes[-5:].mean())
+            ma10 = float(closes[-10:].mean())
+            ma20 = float(closes[-20:].mean()) if len(closes) >= 20 else ma10
+            bull = ma5 > ma10 > ma20
+
+            score = round(
+                0.045 * r5 + 0.030 * r10 + 0.25 * min(vol_ratio, 5.0) + 0.6 * pos20 + (0.35 if bull else 0.0) + (0.40 if is_hot else 0.0),
+                2,
+            )
+            parts = [
+                f"5日{r5:+.1f}%",
+                f"10日{r10:+.1f}%",
+                f"量比{vol_ratio:.1f}x",
+                f"20日位置{int(round(pos20 * 100))}%",
+            ]
+            if bull:
+                parts.append("多头排列")
+            if is_hot:
+                parts.append("热股榜")
+            return {
+                "code": m["code"],
+                "name": m["name"],
+                "pct": m["pct"],
+                "r5": r5,
+                "r10": r10,
+                "vol_ratio": vol_ratio,
+                "pos20": pos20,
+                "score": score,
+                "reason": " · ".join(parts),
+            }
+        # 若个别次新股或接口短时未返回足够 K 线，仍按当日强势领涨排序兜底
+        score = round(0.08 * float(m.get("pct") or 0.0) + (0.40 if is_hot else 0.0), 2)
+        parts = [f"今日{float(m.get('pct') or 0.0):+.2f}%", "板块领涨"]
         if is_hot:
             parts.append("热股榜")
-
         return {
             "code": m["code"],
             "name": m["name"],
             "pct": m["pct"],
-            "r5": r5,
-            "r10": r10,
-            "vol_ratio": vol_ratio,
-            "pos20": pos20,
+            "r5": None,
+            "r10": None,
+            "vol_ratio": None,
+            "pos20": None,
             "score": score,
             "reason": " · ".join(parts),
         }
 
     scored: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for fut in as_completed([pool.submit(_eval_stk, c) for c in cands]):
             try:
                 res = fut.result()
@@ -380,19 +532,45 @@ def build_radar_payload() -> dict[str, Any]:
     hot_code_set = {s["code"] for s in all_hot_stocks}
     zt_by_code = {s["code"]: s for s in (zt_snap.get("stocks") or [])}
 
-    # 第二阶段：并发拉取新闻/热股平台/盘口雷达/批量概念实时行情/24小时市场热点汇总
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        f_news = pool.submit(fetch_today_news_and_wires, zt_date, ths_hot, all_hot_stocks)
+    # 第二阶段：并发拉取新闻/热股平台/盘口雷达/批量概念实时行情/500股因子截面/24小时市场热点汇总
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_news = pool.submit(
+            fetch_today_news_and_wires,
+            zt_date,
+            ths_hot,
+            all_hot_stocks,
+            ths_boards,
+            zt_snap.get("stocks") or [],
+        )
         f_plats = pool.submit(fetch_platform_hot_stocks, all_hot_stocks)
         f_radar = pool.submit(fetch_intraday_radar, zt_date, hot_code_set | set(zt_by_code.keys()), zt_by_code)
         f_live_q = pool.submit(fetch_live_concept_quotes, ths_hot)
+        f_factor_snap = pool.submit(fetch_factor_universe_snapshot)
         f_sum24 = pool.submit(fetch_24h_summary)
 
         news_pack = f_news.result()
         platforms = f_plats.result()
         intraday_radar = f_radar.result()
         live_quotes = f_live_q.result()
+        factor_snap = f_factor_snap.result()
         summary24h = f_sum24.result()
+
+    # 若题材前瞻仅命中 1 天，将 24h 汇总中的未来重磅前瞻事件补充为第二栏前瞻日历
+    kpl_days = ((news_pack.get("today") or {}).get("kpl") or {}).get("days") or []
+    wl_items = (summary24h.get("watchlist") or []) if isinstance(summary24h, dict) else []
+    if len(kpl_days) < 2 and wl_items:
+        cal_items = [
+            {
+                "title": f"{w.get('title', '')}" + (f"（{w.get('meta')}）" if w.get("meta") else ""),
+                "heat": None,
+                "time": str(w.get("tag") or ""),
+            }
+            for w in wl_items[:4]
+            if w.get("title")
+        ]
+        if cal_items:
+            kpl_days.append({"day": "前瞻 · 未来催化", "items": cal_items})
+            news_pack.setdefault("today", {}).setdefault("kpl", {})["days"] = kpl_days
 
     klines_map = fetch_universe_klines(ths_boards, ths_hot, target_date, live_quotes=live_quotes)
 
@@ -731,11 +909,12 @@ def build_radar_payload() -> dict[str, Any]:
     heatmap_top8 = sorted(hot_pool_rot, key=lambda x: (x["avg_rank"] if x["avg_rank"] is not None else 999))[:8]
 
     # -----------------------------------------------------------------------
-    # 第四阶段：并发拉取主线板块成分股、20日涨停历史、异动监控个股 K 线
+    # 第四阶段：并发拉取主线板块成分股、20日涨停及跌超5%历史、异动监控个股 K 线
     # -----------------------------------------------------------------------
     need_members_codes = {
         b["ths30"] for b in (theme_boards + trend_top5) if b.get("ths30")
     }
+    sample_codes_for_dn5 = [s["code"] for s in (factor_snap.get("stocks") or [])[:120]]
 
     members_map: dict[str, list[dict[str, Any]]] = {}
     with ThreadPoolExecutor(max_workers=10) as pool:
@@ -745,9 +924,11 @@ def build_radar_payload() -> dict[str, Any]:
             zt_snap["total"],
             breadth_info.get("down5"),
             zt_date,
+            sample_codes_for_dn5,
+            int(breadth_info.get("total") or 5580),
         )
         f_anom = pool.submit(_build_anomaly_items, all_hot_stocks, zt_snap.get("stocks") or [])
-        mem_futs = {pool.submit(fetch_ths_board_constituents, c, 10): c for c in need_members_codes}
+        mem_futs = {pool.submit(fetch_ths_board_constituents, c, 12): c for c in need_members_codes}
         for fut, code in mem_futs.items():
             try:
                 members_map[code] = fut.result()
@@ -910,6 +1091,9 @@ def build_radar_payload() -> dict[str, Any]:
             "stocks": pred_stocks_map.get(b["code"]) or [],
         })
 
+    # 计算全市场 6 大主流因子家族（含价值 PE/PB、成长营收/净利同比、市值总市值/流通市值实测收益差）
+    live_families, final_liq_spread = _compute_factor_families(factor_snap, mom_ic, liq_spread)
+
     payload: dict[str, Any] = {
         "meta": {
             "date": latest_date,
@@ -970,13 +1154,13 @@ def build_radar_payload() -> dict[str, Any]:
         "factors": {
             "library": FACTOR_LIBRARY,
             "alpha158": ALPHA158_COMPOSITION,
-            "families": FACTOR_FAMILIES,
+            "families": live_families,
             "weights": [{"name": w["name"], "weight": w["weight"]} for w in SCORE_WEIGHTS],
             "regime": {
                 "label": regime_label,
                 "mom_ic": mom_ic,
                 "ic_series": ic_series,
-                "liq_spread": liq_spread,
+                "liq_spread": final_liq_spread,
             },
         },
         "summary24h": summary24h,

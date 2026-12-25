@@ -619,17 +619,192 @@ def fetch_batch_quotes_tencent(codes: list[str]) -> dict[str, dict[str, Any]]:
                 if not m:
                     continue
                 parts = m.group(2).split("~")
-                if len(parts) > 33:
+                if len(parts) > 38:
                     code = parts[2].strip()
+                    amt_wan = _safe_float(parts[37], 0.0) or 0.0
                     out[code] = {
                         "code": code,
                         "name": parts[1].strip(),
                         "price": _safe_float(parts[3]),
                         "pct": round(_safe_float(parts[32], 0.0) or 0.0, 2),
+                        "amount": amt_wan * 1e4 if amt_wan > 0 else None,
+                        "turnover": _safe_float(parts[38]),
                     }
         except Exception:
             pass
     return out
+
+
+# ---------------------------------------------------------------------------
+# 3b. 全市场 500 活跃股截面行情 + 财报成长数据（打通价值/成长/市值/动量/反转/流动性 6 大因子家族）
+# ---------------------------------------------------------------------------
+def _detect_latest_report_date(sess: requests.Session) -> str:
+    """自动探测东方财富业绩报表最新主力财报期（如 2026-09-30）。"""
+    try:
+        r = sess.get(
+            "https://datacenter-web.eastmoney.com/api/data/v1/get",
+            params={
+                "sortColumns": "REPORTDATE",
+                "sortTypes": "-1",
+                "pageSize": 20,
+                "pageNumber": 1,
+                "reportName": "RPT_LICO_FN_CPD",
+                "columns": "REPORTDATE,SECURITY_CODE",
+            },
+            timeout=8,
+        )
+        if r.status_code == 200:
+            rows = ((r.json() or {}).get("result") or {}).get("data") or []
+            counts: dict[str, int] = {}
+            for row in rows:
+                rd = str(row.get("REPORTDATE") or "")[:10]
+                if rd:
+                    counts[rd] = counts.get(rd, 0) + 1
+            if counts:
+                return max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+    except Exception:
+        pass
+    now = datetime.now(TZ)
+    y, m = now.year, now.month
+    if m >= 11:
+        return f"{y}-09-30"
+    if m >= 9:
+        return f"{y}-06-30"
+    if m >= 5:
+        return f"{y}-03-31"
+    return f"{y - 1}-09-30"
+
+
+def fetch_factor_universe_snapshot(cache_path: Path | None = None) -> dict[str, Any]:
+    """拉取全 A 股成交额前 500 活跃股实时估值/市值/动量/换手截面 + 东财季报营收/净利增速。"""
+    sess = _session()
+    sess.trust_env = False
+    url_qq = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
+
+    stocks: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+
+    def _fetch_qq_page(offset: int) -> list[dict[str, Any]]:
+        s = _session()
+        s.trust_env = False
+        d = _get_json(
+            s,
+            url_qq,
+            params={
+                "_appver": "11.17.0",
+                "board_code": "aStock",
+                "sort_type": "turnover",
+                "direct": "down",
+                "offset": offset,
+                "count": 100,
+            },
+            timeout=8,
+        )
+        return ((d or {}).get("data") or {}).get("rank_list") or [] if isinstance(d, dict) else []
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        pages = list(pool.map(_fetch_qq_page, [0, 100, 200, 300, 400]))
+
+    for rows in pages:
+        for row in rows:
+            sym = str(row.get("code") or "")
+            code = sym[-6:]
+            if not code or code in seen_codes:
+                continue
+            zdf = _safe_float(row.get("zdf"))
+            if zdf is None:
+                continue
+            seen_codes.add(code)
+            stocks.append({
+                "code": code,
+                "name": str(row.get("name") or code).strip(),
+                "pct": zdf,
+                "r5": _safe_float(row.get("zdf_d5")),
+                "r20": _safe_float(row.get("zdf_d20")),
+                "r60": _safe_float(row.get("zdf_d60")),
+                "pe": _safe_float(row.get("pe_ttm")),
+                "pb": _safe_float(row.get("pn")),
+                "zsz": _safe_float(row.get("zsz")),
+                "ltsz": _safe_float(row.get("ltsz")),
+                "hsl": _safe_float(row.get("hsl")),
+                "turnover": _safe_float(row.get("turnover")),
+            })
+
+    # 读取/增量拉取最新季报营收同比 (YSTZ) 与净利同比 (SJLTZ)（本地缓存 7 天）
+    g_cache_file = cache_path or (DATA_DIR / "growth_cache.json")
+    g_cache: dict[str, Any] = {}
+    if g_cache_file.exists():
+        try:
+            g_cache = json.loads(g_cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            g_cache = {}
+
+    now_ts = time.time()
+    cache_fresh = (now_ts - float(g_cache.get("updated_ts") or 0)) < 7 * 86400
+    growth_map: dict[str, dict[str, float | None]] = dict(g_cache.get("data") or {}) if cache_fresh else {}
+    report_date = str(g_cache.get("report_date") or "")
+
+    missing_codes = [x["code"] for x in stocks if x["code"] not in growth_map]
+    if missing_codes:
+        if not report_date:
+            report_date = _detect_latest_report_date(sess)
+
+        def _fetch_growth_chunk(chunk: list[str]) -> dict[str, dict[str, float | None]]:
+            s = _session()
+            s.trust_env = False
+            flt = f"(REPORTDATE='{report_date}')(SECURITY_CODE in (\"" + '","'.join(chunk) + '"))'
+            d = _get_json(
+                s,
+                "https://datacenter-web.eastmoney.com/api/data/v1/get",
+                params={
+                    "pageSize": 200,
+                    "pageNumber": 1,
+                    "reportName": "RPT_LICO_FN_CPD",
+                    "columns": "SECURITY_CODE,YSTZ,SJLTZ,WEIGHTAVG_ROE",
+                    "filter": flt,
+                },
+                timeout=8,
+            )
+            res: dict[str, dict[str, float | None]] = {}
+            rows = ((d or {}).get("result") or {}).get("data") or [] if isinstance(d, dict) else []
+            for row in rows:
+                c = str(row.get("SECURITY_CODE") or "").strip()
+                if c:
+                    res[c] = {
+                        "rev_yoy": _safe_float(row.get("YSTZ")),
+                        "net_yoy": _safe_float(row.get("SJLTZ")),
+                        "roe": _safe_float(row.get("WEIGHTAVG_ROE")),
+                    }
+            return res
+
+        chunks = [missing_codes[i : i + 100] for i in range(0, len(missing_codes), 100)]
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            for part in pool.map(_fetch_growth_chunk, chunks):
+                growth_map.update(part)
+
+        try:
+            g_cache_file.parent.mkdir(parents=True, exist_ok=True)
+            g_cache_file.write_text(
+                json.dumps(
+                    {"report_date": report_date, "updated_ts": int(now_ts), "data": growth_map},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    for st in stocks:
+        g = growth_map.get(st["code"]) or {}
+        st["rev_yoy"] = g.get("rev_yoy")
+        st["net_yoy"] = g.get("net_yoy")
+        st["roe"] = g.get("roe")
+
+    # 格式化财报期简称（例如 2026-09-30 -> 2026Q3）
+    q_map = {"03": "Q1", "06": "H1", "09": "Q3", "12": "年报"}
+    rd_short = f"{report_date[:4]}{q_map.get(report_date[5:7], '')}" if len(report_date) >= 7 else "最新财报"
+    return {"stocks": stocks, "report_date": report_date, "report_label": rd_short}
 
 
 # ---------------------------------------------------------------------------
@@ -818,6 +993,8 @@ def fetch_zt_history(
     today_zt: int,
     today_down5: int | None,
     today_date: str,
+    sample_codes: list[str] | None = None,
+    total_a_shares: int = 5580,
     cache_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     cache_file = cache_path or (DATA_DIR / "zt_history.json")
@@ -829,22 +1006,56 @@ def fetch_zt_history(
             hist = {}
 
     dates_20 = trading_dates[-20:]
+    # 仅在 today_date 写入当日实测涨停与全 A 股精准跌超 5% 家数（不覆盖历史日）
     hist[today_date] = {
         "count": today_zt,
         "down5": today_down5 if today_down5 is not None else (hist.get(today_date) or {}).get("down5"),
+        "down5_exact": today_down5 is not None,
     }
 
-    missing = [d for d in dates_20 if d != today_date and (d not in hist or hist[d].get("count") is None)]
-    if missing:
+    missing_cnt = [d for d in dates_20 if d != today_date and (d not in hist or hist[d].get("count") is None)]
+    if missing_cnt:
         def _fetch_one(d: str) -> tuple[str, int | None]:
             s = _session("https://quote.eastmoney.com/")
             tc, _ = _fetch_em_zt_for_date(s, d.replace("-", ""))
             return d, tc
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for d, tc in pool.map(_fetch_one, missing):
+            for d, tc in pool.map(_fetch_one, missing_cnt):
                 if tc is not None:
                     hist.setdefault(d, {})["count"] = tc
+
+    # 对缺失历史 down5 的过往交易日，用 120 只代表股历史日 K 真实跌超 5% 占比按全市场比例一次性回填并缓存
+    missing_dn5 = [d for d in dates_20 if d != today_date and (hist.get(d) or {}).get("down5") is None]
+    if missing_dn5 and sample_codes:
+        picks = sample_codes[:120]
+        day_tot: dict[str, int] = {d: 0 for d in missing_dn5}
+        day_dn5: dict[str, int] = {d: 0 for d in missing_dn5}
+        missing_set = set(missing_dn5)
+
+        def _scan_stock(code: str) -> list[tuple[str, bool]]:
+            bars = fetch_stock_kline(code, days=32)
+            out_r: list[tuple[str, bool]] = []
+            for idx in range(1, len(bars)):
+                dt = bars[idx]["date"]
+                if dt in missing_set and bars[idx - 1]["close"] > 0:
+                    chg = (bars[idx]["close"] / bars[idx - 1]["close"] - 1.0) * 100.0
+                    out_r.append((dt, chg <= -5.0))
+            return out_r
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            for rows in pool.map(_scan_stock, picks):
+                for dt, is_dn5 in rows:
+                    day_tot[dt] += 1
+                    if is_dn5:
+                        day_dn5[dt] += 1
+
+        # 用今日实测值（若有）或全 A 股基数做无偏尺度校准
+        scale_n = max(4800, int(total_a_shares or 5580))
+        for d in missing_dn5:
+            if day_tot[d] >= 30:
+                est = int(round(day_dn5[d] / day_tot[d] * scale_n))
+                hist.setdefault(d, {})["down5"] = est
 
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -926,6 +1137,23 @@ def fetch_ths_hot_stocks() -> dict[str, Any]:
                 first_line = first_line[:77] + "…"
             title = str(item.get("analyse_title") or "").strip() or None
 
+            # 当盘前/休市同花顺接口未返回文字解读时，基于真实热度、排位变动与概念标签生成结构化催化摘要
+            if not first_line and not title:
+                r_parts: list[str] = []
+                heat_v = _safe_float(pop, 0.0) or 0.0
+                if heat_v >= 1e4:
+                    r_parts.append(f"人气 {heat_v / 1e4:.1f}万")
+                chg_rk = item.get("hot_rank_chg")
+                if isinstance(chg_rk, (int, float)) and chg_rk != 0:
+                    r_parts.append(f"排名{'升' if chg_rk > 0 else '降'}{abs(int(chg_rk))}位")
+                pop_tag = tag_obj.get("popularity_tag") if isinstance(tag_obj, dict) else None
+                if isinstance(pop_tag, str) and pop_tag.strip():
+                    r_parts.append(pop_tag.strip())
+                concepts_only = [t for t in tags if t != pop_tag][:2]
+                if concepts_only:
+                    r_parts.append("题材：" + " / ".join(concepts_only))
+                first_line = " · ".join(r_parts) if r_parts else "同花顺全市场热股小时榜上榜"
+
             stocks.append({
                 "rank": int(item.get("order") or idx),
                 "name": name,
@@ -992,8 +1220,8 @@ def fetch_platform_hot_stocks(ths_stocks: list[dict[str, Any]]) -> list[dict[str
                     "code": code,
                     "name": q.get("name") or code,
                     "pct": q.get("pct"),
-                    "heat": None,
-                    "tags": [],
+                    "heat": q.get("amount"),
+                    "tags": [f"换手{q['turnover']:.1f}%"] if q.get("turnover") is not None else [],
                     "url": f"https://quote.eastmoney.com/{mkt}{code}.html",
                 })
     except Exception:
@@ -1088,9 +1316,49 @@ def fetch_today_news_and_wires(
     target_date: str,
     ths_hot_concepts: list[dict[str, Any]],
     ths_hot_stocks: list[dict[str, Any]],
+    all_boards: list[dict[str, Any]] | None = None,
+    zt_stocks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     sess = _session()
     now_iso = datetime.now(TZ).isoformat()
+
+    # 构建全概念匹配池（优先同花顺热榜，再补 345 概念全集）+ 常见词义映射
+    concept_pool: list[tuple[str, str, str]] = []  # (norm_key, display_name, code)
+    seen_cn: set[str] = set()
+    for hc in ths_hot_concepts:
+        nm = hc["name"]
+        nn = _norm_name(nm)
+        if len(nn) >= 2 and nn not in seen_cn:
+            seen_cn.add(nn)
+            concept_pool.append((nn, nm, hc.get("bk88", "")))
+    for b in (all_boards or []):
+        nm = b["name"]
+        nn = _norm_name(nm)
+        if len(nn) >= 2 and nn not in seen_cn:
+            seen_cn.add(nn)
+            concept_pool.append((nn, nm, b.get("bk88", "")))
+
+    synonym_map = [
+        (["芯片", "半导体", "光刻", "晶圆", "算力", "英伟达", "gpu"], "芯片概念"),
+        (["机器人", "人形", "减速器", "具身智能"], "人形机器人"),
+        (["ai", "人工智能", "大模型", "智能体", "语料"], "AI应用"),
+        (["央行", "降准", "降息", "平准基金", "券商", "金融", "银行"], "大金融/流动性"),
+        (["消费", "白酒", "免税", "食品", "旅游", "零售"], "大消费"),
+        (["新能源", "锂电", "光伏", "储能", "电池", "汽车", "智驾"], "新能源汽车"),
+        (["医药", "创新药", "医疗", "生物"], "创新药"),
+        (["军工", "航天", "低空", "卫星", "商业航天"], "商业航天"),
+        (["稀土", "黄金", "有色", "铜", "铝", "煤炭", "原油"], "资源周期"),
+        (["华为", "鸿蒙", "昇腾", "信创", "网安", "数据"], "华为/信创"),
+        (["现房", "住建", "房地产", "楼市", "地产"], "房地产开发"),
+        (["股市", "交易所", "深交所", "上交所", "证监会", "投行", "信用"], "券商/大金融"),
+        (["京东", "追觅", "家电", "扫地机", "电商", "包装"], "智能家居/消费"),
+        (["电力", "电网", "特高压", "核电", "水电"], "电力电网"),
+    ]
+    stock_pool = list(ths_hot_stocks) + [
+        {"name": s["name"], "code": s["code"], "pct": s["pct"], "tags": [s.get("hy", "")]}
+        for s in (zt_stocks or [])
+        if s.get("code") not in {h["code"] for h in ths_hot_stocks}
+    ]
 
     ths_events: list[dict[str, Any]] = []
     top_data = _get_json(
@@ -1107,16 +1375,29 @@ def fetch_today_news_and_wires(
             if not title:
                 continue
             blob = (title + " " + desc).lower()
-            matched_themes = []
-            for hc in ths_hot_concepts:
-                nm = hc["name"]
-                core = _norm_name(nm)
-                if (len(core) >= 2 and core in blob) or nm.lower() in blob:
-                    matched_themes.append({"name": nm, "index_code": hc.get("bk88", "")})
-            matched_stocks = []
-            for hs in ths_hot_stocks:
-                stags = " ".join(hs.get("tags") or [])
-                if hs["name"].lower() in blob or any(t["name"] in stags for t in matched_themes):
+            matched_themes: list[dict[str, Any]] = []
+            for core, nm, code88 in concept_pool:
+                if core in blob or nm.lower() in blob:
+                    matched_themes.append({"name": nm, "index_code": code88})
+                    if len(matched_themes) >= 3:
+                        break
+            if not matched_themes:
+                for kws, fallback_theme in synonym_map:
+                    if any(kw in blob for kw in kws):
+                        matched_themes.append({"name": fallback_theme, "index_code": ""})
+                        break
+
+            matched_stocks: list[dict[str, Any]] = []
+            seen_sc: set[str] = set()
+            theme_cores = [_norm_name(t["name"]) for t in matched_themes]
+            for hs in stock_pool:
+                if hs["code"] in seen_sc:
+                    continue
+                stags = " ".join(hs.get("tags") or []).lower()
+                hit_name = len(hs["name"]) >= 2 and hs["name"].lower() in blob
+                hit_tag = any(tc and len(tc) >= 2 and tc in stags for tc in theme_cores)
+                if hit_name or hit_tag:
+                    seen_sc.add(hs["code"])
                     matched_stocks.append({
                         "name": hs["name"],
                         "code": hs["code"],
@@ -1267,9 +1548,26 @@ def fetch_intraday_radar(
             price_s = _safe_float(info_parts[2], 0.0) or 0.0
             pct_s = (_safe_float(info_parts[3], 0.0) or 0.0) * 100
             amt_wan = vol_s * price_s / 1e4 if vol_s and price_s else 0.0
-            amt_txt = f"{amt_wan / 10000:.2f}亿元" if amt_wan >= 10000 else (f"{amt_wan:.0f}万元" if amt_wan >= 100 else "")
+            amt_txt = f"大单 {amt_wan / 10000:.2f}亿元" if amt_wan >= 10000 else (f"大单 {amt_wan:.0f}万元" if amt_wan >= 50 else "")
             pct_txt = f"涨跌幅 {pct_s:+.2f}%" if abs(pct_s) < 50 else ""
-            desc = "，".join([x for x in [f"现价 {price_s:.2f}" if price_s else "", amt_txt, pct_txt] if x]) or label
+            desc = "，".join([x for x in [f"现价 {price_s:.2f}元" if price_s else "", amt_txt, pct_txt] if x]) or label
+        elif len(info_parts) == 3:
+            # 3 段格式：如 火箭发射 / 快速反弹 / 加速下跌 -> (涨幅小数, 现价, 涨幅/速率小数)
+            p0 = _safe_float(info_parts[0])
+            p1 = _safe_float(info_parts[1])
+            p2 = _safe_float(info_parts[2])
+            parts_txt = []
+            if p1 and p1 > 0:
+                parts_txt.append(f"现价 {p1:.2f}元")
+            if p0 is not None and abs(p0) < 0.6:
+                parts_txt.append(f"涨跌幅 {p0 * 100:+.2f}%")
+            if p2 is not None and p2 != p0 and abs(p2) < 0.6:
+                parts_txt.append(f"速涨 {p2 * 100:+.2f}%")
+            desc = "，".join(parts_txt) if parts_txt else label
+        elif len(info_parts) == 2:
+            p0, p1 = _safe_float(info_parts[0]), _safe_float(info_parts[1])
+            if p1 and p1 > 0:
+                desc = f"现价 {p1:.2f}元" + (f"，异动幅度 {p0 * 100:+.2f}%" if p0 is not None and abs(p0) < 0.6 else "")
 
         zt_info = zt_map.get(code)
         lbc_txt = ""

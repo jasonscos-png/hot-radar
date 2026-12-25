@@ -73,12 +73,12 @@ ALPHA158_COMPOSITION = [
 ]
 
 FACTOR_FAMILIES = [
-    {"name": "动量因子", "indicator": "20 日 / 60 日收益率", "logic": "强者恒强", "usable": True},
-    {"name": "反转因子", "indicator": "近 5 日跌幅、RSI", "logic": "超跌修复", "usable": True},
-    {"name": "价值因子", "indicator": "PE、PB、股息率", "logic": "估值回归", "usable": False},
-    {"name": "成长因子", "indicator": "营收、利润增长率", "logic": "成长溢价", "usable": False},
-    {"name": "市值因子", "indicator": "总市值、流通市值", "logic": "大小盘风格", "usable": False},
-    {"name": "流动性因子", "indicator": "换手率、成交额", "logic": "资金活跃程度", "usable": True},
+    {"key": "momentum", "name": "动量因子", "indicator": "20 日 / 60 日收益率", "logic": "强者恒强", "usable": True},
+    {"key": "reversal", "name": "反转因子", "indicator": "近 5 日跌幅、超跌修复", "logic": "超跌修复", "usable": True},
+    {"key": "value", "name": "价值因子", "indicator": "PE(TTM)、PB 估值分位", "logic": "估值回归", "usable": True},
+    {"key": "growth", "name": "成长因子", "indicator": "最新季报营收 / 净利同比", "logic": "成长溢价", "usable": True},
+    {"key": "size", "name": "市值因子", "indicator": "总市值、流通市值", "logic": "大小盘风格", "usable": True},
+    {"key": "liquidity", "name": "流动性因子", "indicator": "换手率、成交额", "logic": "资金活跃程度", "usable": True},
 ]
 
 # 东方财富盘口异动类型映射
